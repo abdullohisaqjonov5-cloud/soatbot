@@ -69,7 +69,7 @@
         "balance": 97000,
         "plan": "Premium",
         "joined_date": "2026-09-07 14:29:20",
-        "clock_active": false,
+        "clock_active": true,
         "nick_clock": true,
         "bio_clock": true,
         "online_mode": true,
@@ -98,7 +98,7 @@
         "autoreply_active": false,
         "autoreply_mode": "open",
         "plan_start": "2026-11-19 18:29:30",
-        "tg_session": "1ApWapzMBuzLmP5OYQCL-62bOhJt8KVTcq_lRV1WroFvK72uAjr5Si-I98sETeEPVtuGemYoa3IWurfVg7dQeXkgr0-kRMUC4cnFxbGftLdOhUATJ9e56KS9z99yFFkVPpZ_hQnzbMAc3P4rD4v-nHX28o9CySHgKiZSXJs_qje9YsXXhqKKYBszm7tBgv4KQTD2P4-_6sRZDdOHPdeDkxGmgigoNI4fsJf5bX_pSazlN_iJgSjrxqpOZcAcnF_dyt2DbL_3680VeNIneEMDoZySe0K9G6yUTvEdy_IlDy8X2YirkXX7sCCkLiy9GnHBfsYHb42Auz9mES5DHAZDrVaUzdGdJD7U=",
+        "tg_session": "1ApWapzMBu7H8h8sRIere8CtfzgYYEIpC7Jm2EaU3gELBGYg8CvkoC3K-H3ZLEL3AaXXtMWLIw39jx_H5X34aShDb9AhBdRPuusuvPUEiq9WeWCVcdkyhnlD2tDu9Rz2kM68U6nOdj7Cga9jTxH-8ydna7Dc5S7RSM3jf_D7mcMr9gjTCUDS3hSZGHWZYAspaFkCwmhz1ZpOpHB3Lmu-a98HIB16ZYZynaKNDJnk66j2xq7-0FrZBvvDe1OCxFuLXAk5QJqKdDgbJmMEgFLykvgMAoLW5PnGpiWvVvce3F0wwldGw4pxqWsM5fpgDod-jPwd-AWnN49q-BGLfGUER77e85zFH0-8=",
         "prayer_city": "qoqon"
     },
     "6273017130": {
