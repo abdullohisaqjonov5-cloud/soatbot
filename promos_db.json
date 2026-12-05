@@ -28,5 +28,9 @@
     "UZB": {
         "amount": 10000,
         "uses": 10
+    },
+    "OILAUCUN": {
+        "amount": 100000,
+        "uses": 20
     }
 }
