@@ -493,6 +493,9 @@ biz_conn_to_user = {}  # business_connection_id -> owner user_id (tez qidirish u
 business_msg_cache = OrderedDict()  # (connection_id, chat_id, message_id) -> {"text", "sender", "chat_title"}
 BUSINESS_CACHE_LIMIT = 3000
 
+apk_alerts = {}  # owner_id -> OrderedDict(alert_id -> {"file_name", "sender", ...}) — APK qo'riqchi uchun
+APK_ALERTS_LIMIT = 30  # bitta foydalanuvchi uchun saqlanadigan oxirgi APK ogohlantirishlari soni
+
 
 def get_user_data(user_id):
     str_id = str(user_id)
@@ -523,6 +526,7 @@ def get_user_data(user_id):
             "biz_base_bio": "",
             "antidelete_active": False,
             "biz_first_name": "",
+            "apk_guard_active": False,
         }
         save_db(db)
     return db[str_id]
@@ -1118,6 +1122,9 @@ main_menu = ReplyKeyboardMarkup(
             KeyboardButton(text="Avto javob 🤖"),
             KeyboardButton(text="Chat nazorati 💬"),
         ],
+        [
+            KeyboardButton(text="APK qo'riqchi 🛡"),
+        ],
     ],
     resize_keyboard=True,
 )
@@ -1556,6 +1563,15 @@ def extract_msg_content(message):
     return "[boshqa turdagi xabar]", "other", None
 
 
+def is_apk_file(document):
+    """Kelgan hujjat .apk fayl (Android ilova o'rnatuvchisi) ekanini aniqlaydi."""
+    if not document:
+        return False
+    name = (document.file_name or "").lower()
+    mime = (document.mime_type or "").lower()
+    return name.endswith(".apk") or mime == "application/vnd.android.package-archive"
+
+
 KIND_LABEL = {
     "text": "💬 Matn", "photo": "🖼 Rasm", "video": "🎬 Video", "voice": "🎤 Ovozli xabar",
     "video_note": "⭕️ Dumaloq video", "audio": "🎵 Audio", "animation": "🎞 GIF",
@@ -1692,6 +1708,71 @@ async def maybe_autoreply(message, owner_id, u_data):
             print(f"Avto javob bildirishnomasi yuborilmadi ({owner_id}):", e)
 
 
+APK_WARNING_TEXT = (
+    "🚫 <b>Bu faylni OCHMANG va o'rnatmang!</b> 🚫\n"
+    "━━━━━━━━━━━━━━━\n"
+    "🛡 Xavfsizlik uchun APK qo'riqchi bu faylni ataylab avtomatik ochmaydi.\n\n"
+    "⚠️ Notanish manbadan kelgan APK fayllar orqali firibgarlar quyidagilarni amalga oshirishi mumkin:\n"
+    "💳 Kartangizdagi barcha pulni o'g'irlash\n"
+    "🔐 Shaxsiy va maxfiy ma'lumotlaringizni hammaga oshkor qilish\n"
+    "📲 Telefoningizni masofadan boshqarib olish\n\n"
+    "❗️ Hech qachon notanish odam yuborgan APK faylni o'rnatmang. Agar o'rnatib bo'lgan bo'lsangiz — "
+    "darhol internetni o'chiring va mutaxassisga yoki bankingizga murojaat qiling."
+)
+
+
+async def handle_incoming_apk(owner_id, message, u_data):
+    """Business chatga APK fayl kelganda uni ro'yxatga qo'shadi va egasini ogohlantiradi — faylning o'zini ochmaydi."""
+    doc = message.document
+    chat = message.chat
+    chat_title = chat.title or chat.full_name or chat.first_name or "Noma'lum chat"
+    sender = message.from_user.full_name if message.from_user else "Noma'lum"
+    sender_id = message.from_user.id if message.from_user else None
+    sender_username = message.from_user.username if message.from_user else None
+    file_name = doc.file_name or "noma'lum.apk"
+
+    bucket = apk_alerts.setdefault(owner_id, OrderedDict())
+    alert_id = f"{message.business_connection_id}:{chat.id}:{message.message_id}"
+    bucket[alert_id] = {
+        "file_name": file_name,
+        "sender": sender,
+        "sender_id": sender_id,
+        "sender_username": sender_username,
+        "chat_title": chat_title,
+        "time": datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d %H:%M"),
+    }
+    while len(bucket) > APK_ALERTS_LIMIT:
+        bucket.popitem(last=False)
+
+    try:
+        await bot.send_message(
+            owner_id,
+            "🛡📦 <b>Diqqat! Sizga APK fayl yuborildi</b> 📦🛡\n"
+            "━━━━━━━━━━━━━━━\n"
+            f"💬 Chat: <b>{esc(chat_title)}</b>\n"
+            f"👤 Kim yubordi: <b>{esc(sender)}</b>\n"
+            f"{person_line(sender_id, sender_username)}"
+            f"📦 Fayl nomi: <code>{esc(file_name)}</code>\n\n"
+            "🛡 APK qo'riqchi bu faylni xavfsizlik maqsadida avtomatik ochmadi.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [ibtn("👁 Ko'rish", callback_data=f"apkview:{alert_id}", style="danger")]
+            ]),
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        print(f"APK qo'riqchi xabar yuborishda xato ({owner_id}):", e)
+
+
+@dp.callback_query(F.data.startswith("apkview:"))
+async def apkview_cb(call: types.CallbackQuery):
+    """Ro'yxatdagi APK'ni 'ko'rish' — fayl ochilmaydi, faqat xavfsizlik ogohlantirishi ko'rsatiladi."""
+    await call.answer()
+    try:
+        await call.message.answer(APK_WARNING_TEXT, parse_mode="HTML")
+    except Exception:
+        pass
+
+
 @dp.business_message()
 async def cache_business_message(message: types.Message):
     """Business chatlardagi xabarlarni keshlaymiz (matn + rasm/ovoz/video file_id) — chat nazorati yoqilgan bo'lsa."""
@@ -1714,6 +1795,12 @@ async def cache_business_message(message: types.Message):
         await maybe_autoreply(message, owner_id, u_data)
     except Exception as e:
         print("Avto javob xatosi:", e)
+
+    if u_data.get("apk_guard_active", False) and message.document and is_apk_file(message.document):
+        try:
+            await handle_incoming_apk(owner_id, message, u_data)
+        except Exception as e:
+            print(f"APK qo'riqchi xatosi ({owner_id}):", e)
 
     if not u_data.get("antidelete_active", False):
         return
@@ -2048,6 +2135,123 @@ async def recheck_chatctl_cb(call: types.CallbackQuery):
     await call.answer(msg, show_alert=True)
     try:
         await call.message.edit_text(chat_control_text(u_data, missing), reply_markup=chat_control_kb(u_data, missing),
+                                     parse_mode="HTML")
+    except Exception:
+        pass
+
+
+# ======================= APK QO'RIQCHI =======================
+def apk_guard_text(u_data, missing=None):
+    if missing:
+        status = "⚠️ Ruxsat yetarli emas"
+    elif u_data.get("apk_guard_active", False):
+        status = "✅ Yoqilgan"
+    else:
+        status = "⭕️ O'chiq"
+    warn = ""
+    if missing:
+        warn = (
+            f"\n\n⚠️ Yetishmayotgan ruxsat: <b>{', '.join(missing)}</b>\n"
+            "Sozlamalar → Telegram Business → Chatbots bo'limida botga shu ruxsatni bering, "
+            "so'ng 🔄 tugmasini bosing."
+        )
+    return (
+        "🛡📦 <b>APK qo'riqchi</b> 📦🛡\n"
+        "━━━━━━━━━━━━━━━\n"
+        f"📡 Holati: <b>{status}</b>\n\n"
+        "Yoqilgan bo'lsa, chatingizga kimdir <b>.apk</b> fayl (Android ilova) yuborsa — men uni avtomatik "
+        "ochmayman, sizga darhol xabar beraman va pastdagi ro'yxatda saqlab qo'yaman.\n\n"
+        "⚠️ <b>Nega bu muhim?</b>\n"
+        "Notanish odamlar yuborgan APK fayllarni o'rnatish orqali firibgarlar bank kartangizdagi pulni "
+        "va shaxsiy ma'lumotlaringizni o'g'irlab, hatto hammaga oshkor qilishi mumkin. "
+        "Shu sababli bunday fayllarni hech qachon o'zingiz ochmang!\n\n"
+        "ℹ️ Bu funksiya Telegram Business ulanishi orqali ishlaydi (Chat nazorati bilan bir xil ruxsat kerak)."
+        f"{warn}"
+    )
+
+
+def apk_guard_kb(u_data, owner_id, missing=None):
+    rows = []
+    if not missing:
+        on = u_data.get("apk_guard_active", False)
+        rows.append([ibtn("⭕️ O'chirish" if on else "✅ Yoqish", callback_data="toggle_apkguard",
+                          style="danger" if on else "success")])
+    bucket = apk_alerts.get(owner_id)
+    if bucket:
+        for alert_id, info in list(bucket.items())[-10:][::-1]:
+            label = f"📦 {info['time']} — {info['file_name']}"
+            rows.append([ibtn(label[:64], callback_data=f"apkview:{alert_id}")])
+    rows.append([ibtn("🔄 Ruxsatlarni qayta tekshirish", callback_data="recheck_apkguard", style="primary")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.message(F.text == "APK qo'riqchi 🛡")
+async def apk_guard_menu(message: types.Message):
+    user_id = message.from_user.id
+    u_data = get_user_data(user_id)
+    conn, st = await verify_business_connection(user_id, u_data)
+
+    if st == "gone":
+        text, kb = await chatctl_guide_view()
+        text = text.replace("Chat nazorati", "APK qo'riqchi", 1)
+        await message.answer(text, reply_markup=kb, parse_mode="HTML")
+        return
+    if st == "error":
+        await message.answer("❌ Telegram bilan bog'lanib bo'lmadi, birozdan so'ng qayta urinib ko'ring.")
+        return
+
+    missing = chatctl_missing(conn, user_id) if conn else []
+    await message.answer(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
+                         parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "toggle_apkguard")
+async def toggle_apkguard_cb(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    conn, st = await verify_business_connection(user_id, u_data)
+    if st == "gone":
+        await call.answer("⚠️ Bot Telegram Business orqali ulanmagan. Avval ruxsat bering.", show_alert=True)
+        await show_chatctl_guide(call)
+        return
+    missing = chatctl_missing(conn, user_id) if conn else []
+    if missing:
+        u_data["apk_guard_active"] = False
+        save_db(db)
+        await call.answer("⚠️ Yetishmayotgan ruxsat: " + ", ".join(missing), show_alert=True)
+    else:
+        u_data["apk_guard_active"] = not u_data.get("apk_guard_active", False)
+        save_db(db)
+        await call.answer("✅ APK qo'riqchi yoqildi!" if u_data["apk_guard_active"] else "⭕️ APK qo'riqchi o'chirildi.")
+    try:
+        await call.message.edit_text(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
+                                     parse_mode="HTML")
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data == "recheck_apkguard")
+async def recheck_apkguard_cb(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    conn, st = await verify_business_connection(user_id, u_data)
+    if st == "gone":
+        await call.answer(
+            "⚠️ Ulanish topilmadi. Sozlamalar → Telegram Business → Chatbots orqali botni qo'shing va hamma ruxsatlarni bering.",
+            show_alert=True,
+        )
+        await show_chatctl_guide(call)
+        return
+    if st == "error":
+        await call.answer("❌ Tekshirib bo'lmadi, birozdan so'ng qayta urinib ko'ring.", show_alert=True)
+        return
+
+    missing = chatctl_missing(conn, user_id)
+    save_db(db)
+    await call.answer("✅ Hammasi joyida!" if not missing else "⚠️ Yetishmayotgan ruxsat: " + ", ".join(missing),
+                      show_alert=True)
+    try:
+        await call.message.edit_text(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
                                      parse_mode="HTML")
     except Exception:
         pass
