@@ -304,6 +304,8 @@ async def push_to_github():
                 promos_bytes = json.dumps(promos_db, ensure_ascii=False, indent=4).encode("utf-8")
                 ok1 = await _github_put_file(session, "users_db.json", users_bytes, f"Auto backup {now} [skip render] [skip ci]")
                 ok2 = await _github_put_file(session, "promos_db.json", promos_bytes, f"Auto backup {now} [skip render] [skip ci]")
+                await _github_put_file(session, SCAM_FILE, json.dumps(scammers_db, ensure_ascii=False, indent=1).encode("utf-8"),
+                                       f"Auto backup {now} [skip render] [skip ci]")
             if ok1 and ok2:
                 _last_synced = copy.deepcopy(db)
                 _last_pushed_fp = fp
@@ -1125,6 +1127,7 @@ main_menu = ReplyKeyboardMarkup(
         ],
         [
             KeyboardButton(text="APK qo'riqchi 🛡"),
+            KeyboardButton(text="Tekshirish 🔍"),
         ],
     ],
     resize_keyboard=True,
@@ -1760,12 +1763,60 @@ def apk_try_activate(u_data):
     return True, "✅ APK qo'riqchi yoqildi! Endi firibgarlik xabarlaridan himoyalangansiz."
 
 
+SCAM_FILE = "scammers_db.json"
+scammers_db = {}    # sender_id(str) -> {"owners": [owner_id,...], "name": str, "first": sana}
+
+
+def _write_scammers():
+    try:
+        with open(SCAM_FILE, "w", encoding="utf-8") as f:
+            json.dump(scammers_db, f, ensure_ascii=False, indent=1)
+    except Exception as e:
+        print("scammers_db yozilmadi:", e)
+
+
+def _load_scammers():
+    try:
+        if os.path.exists(SCAM_FILE):
+            with open(SCAM_FILE, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                scammers_db.update(d)
+    except Exception as e:
+        print("scammers_db o'qilmadi:", e)
+
+
+_load_scammers()
+
+
+def report_scammer(sender_id, owner_id, name):
+    """Xavfli xabar yuborgan odamni hamjamiyat bazasiga qo'shadi (har xil egalar sonini hisoblaydi)."""
+    rec = scammers_db.setdefault(str(sender_id), {"owners": [], "name": (name or "")[:30],
+                                                  "first": apk_now().strftime("%Y-%m-%d")})
+    if owner_id not in rec["owners"]:
+        rec["owners"].append(owner_id)
+    _write_scammers()
+    request_backup()
+
+
+async def fetch_remote_json(session, path):
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{path}"
+    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github.raw+json"}
+    try:
+        async with session.get(url, headers=headers, params={"ref": GITHUB_BRANCH}) as r:
+            if r.status != 200:
+                return None
+            return json.loads(await r.text())
+    except Exception:
+        return None
+
+
 def _host_of(u):
     u = re.sub(r"^[a-z]+://", "", u.lower().strip())
     return re.split(r"[/?#:]", u, maxsplit=1)[0].removeprefix("www.")
 
 
-def scan_message(message):
+def scan_message(message, sender_id=None):
     """Xabarni firibgarlik belgilari bo'yicha baholaydi. -> {score, reasons, links, kind}"""
     score, reasons, links, kind = 0, [], [], "scam"
     seen_reasons = set()
@@ -1854,7 +1905,12 @@ def scan_message(message):
     if hit_vote and uniq and message.photo:
         add(15, "Rasm + «ovoz bering» + havola (keng tarqalgan aldov)")
 
-    return {"score": score, "reasons": reasons, "links": links, "kind": kind}
+    base = score
+    rec = scammers_db.get(str(sender_id)) if sender_id else None
+    if rec:
+        n = len(rec.get("owners", []))
+        add(50 if n >= 2 else 25, f"🌐 Hamjamiyat bazasi: bu odam {n} ta foydalanuvchiga firibgarlik yuborgan")
+    return {"score": score, "reasons": reasons, "links": links, "kind": kind, "base": base}
 
 
 def defang(u):
@@ -1919,7 +1975,7 @@ async def guard_scan_and_act(message, owner_id, u_data):
     if sender_id and str(sender_id) in (u_data.get("apk_trusted") or {}):
         return False
 
-    res = scan_message(message)
+    res = scan_message(message, sender_id)
     if res["score"] < 40:
         return False
     level = "high" if res["score"] >= 70 else "medium"
@@ -1941,6 +1997,8 @@ async def guard_scan_and_act(message, owner_id, u_data):
         u_data["apk_blocked"] = u_data.get("apk_blocked", 0) + (1 if deleted else 0)
     u_data["apk_warned"] = u_data.get("apk_warned", 0) + (0 if deleted else 1)
     save_db(db)
+    if level == "high" and res.get("base", 0) >= 70 and sender_id:
+        report_scammer(sender_id, owner_id, message.from_user.full_name)   # boshqa foydalanuvchilar ham himoyalansin
 
     sender = message.from_user.full_name if message.from_user else "Noma'lum"
     sender_username = message.from_user.username if message.from_user else None
@@ -2371,6 +2429,51 @@ async def recheck_chatctl_cb(call: types.CallbackQuery):
 
 
 # ======================= APK QO'RIQCHI (menyu) =======================
+class ApkCheckState(StatesGroup):
+    waiting = State()
+
+
+@dp.message(F.text == "Tekshirish 🔍")
+async def apk_check_start(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(ApkCheckState.waiting)
+    await message.answer(
+        "🔍 <b>Firibgarlik tekshiruvi</b>\n━━━━━━━━━━━━━━━\n"
+        "Shubhali xabarni (rasm, fayl, havola, matn) shu yerga <b>forward qiling</b> yoki yuboring.\n\n"
+        "🛡 Men uni <b>ochmayman va yuklab olmayman</b> — faqat xavf belgilarini tahlil qilib, javob beraman.\n"
+        "Bu funksiya Business ulanishisiz ham ishlaydi.",
+        reply_markup=cancel_keyboard, parse_mode="HTML")
+
+
+@dp.message(ApkCheckState.waiting)
+async def apk_check_run(message: types.Message, state: FSMContext):
+    if message.text == "⬅️ Bekor qilish":
+        await state.clear()
+        await message.answer("🏠 Asosiy menyu", reply_markup=main_menu)
+        return
+    sid = None
+    try:
+        fo = message.forward_origin
+        sid = getattr(getattr(fo, "sender_user", None), "id", None)
+    except Exception:
+        pass
+    res = scan_message(message, sid)
+    sc = min(res["score"], 100)
+    if sc >= 70:
+        head = "🔴 <b>XAVFLI! Firibgarlik / virus ehtimoli yuqori</b>"
+        tip = "❌ <b>Ochmang, bosmang, o'rnatmang!</b> Yuborgan odamni bloklang va Telegramga shikoyat qiling."
+    elif sc >= 40:
+        head = "🟡 <b>Shubhali</b>"
+        tip = "⚠️ Ehtiyot bo'ling: havolani bosmang, hech qanday kod yoki karta ma'lumotini bermang."
+    else:
+        head = "🟢 <b>Aniq xavf belgisi topilmadi</b>"
+        tip = "ℹ️ Bu 100% kafolat emas. Notanish odamning havola/faylini baribir ehtiyotkorlik bilan ko'ring."
+    why = ("\n🔎 Sabablar:\n" + "\n".join(f"• {esc(r)}" for r in res["reasons"][:6])) if res["reasons"] else ""
+    links = ("\n🔗 Havola (xavfsiz ko'rinishda): <code>" + "</code>, <code>".join(defang(u) for u in res["links"]) + "</code>") if res["links"] else ""
+    await message.answer(f"{head}\n📊 Xavf bali: <b>{sc}/100</b>{why}{links}\n\n{tip}\n\n"
+                         "Yana tekshirish uchun yuboring yoki «⬅️ Bekor qilish» ni bosing.", parse_mode="HTML")
+
+
 def apk_guard_text(u_data):
     on = u_data.get("apk_guard_active", False)
     mode = "🧹 Ogohlantir + avtomatik o'chir" if u_data.get("apk_mode", "delete") == "delete" else "👁 Faqat ogohlantir"
@@ -2387,7 +2490,8 @@ def apk_guard_text(u_data):
         "🗳 «Menga ovoz bering» + rasm + havola (soxta Ochiq byudjet)\n"
         "🔑 SMS / tasdiqlash kodini so'rash\n"
         "🎁 «Premium yutdingiz» kabi aldovlar\n"
-        "🔗 Qisqartirilgan va soxta havolalar\n\n"
+        "🔗 Qisqartirilgan va soxta havolalar\n"
+        "🌐 <b>Hamjamiyat himoyasi:</b> bitta foydalanuvchini aldagan firibgar boshqa hammada ham avtomatik tanib olinadi\n\n"
         "✅ <b>Oddiy odamlarning xabarlariga tegilmaydi</b> — faqat bir nechta xavf belgisi birga kelganda "
         "o'chiriladi, shubhali bo'lsa faqat ogohlantiriladi. Ishonchli odamni ro'yxatga qo'shsangiz, uni umuman tekshirmaydi.\n\n"
         "ℹ️ O'chirish uchun Telegram → Sozlamalar → Business → Chatbots'da botga <b>«Xabarlarni o'chirish»</b> ruxsatini bering."
@@ -5153,6 +5257,11 @@ async def bootstrap_from_github():
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
             remote = await fetch_remote_db(session)
+            if not scammers_db:
+                rs = await fetch_remote_json(session, SCAM_FILE)
+                if isinstance(rs, dict) and rs:
+                    scammers_db.update(rs)
+                    _write_scammers()
         if not remote:
             return
         changed = False
