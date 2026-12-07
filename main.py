@@ -1,4 +1,4 @@
-import asyncio
+ import asyncio
 import copy
 import time
 import aiohttp
@@ -13,6 +13,7 @@ import os
 import random
 import re
 import threading
+from urllib.parse import quote
 from collections import OrderedDict
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -1708,69 +1709,311 @@ async def maybe_autoreply(message, owner_id, u_data):
             print(f"Avto javob bildirishnomasi yuborilmadi ({owner_id}):", e)
 
 
+# ======================= APK QO'RIQCHI — firibgarlikdan himoya (dvigatel) =======================
+APK_TRIAL_HOURS = 24          # bepul sinov
+APK_PRICE = 9000              # so'm / 30 kun
+APK_PRICE_PREMIUM = 6000      # Premium tarifdagilar uchun chegirma
+APK_DAYS = 30
+APK_SEEN_LIMIT = 2000
+apk_seen = OrderedDict()      # (conn_id, chat_id, message_id) -> daraja (takroriy ogohlantirishni oldini oladi)
+apk_alert_seq = 0
+
+HARD_EXT = {"apk", "xapk", "apks", "apkm", "exe", "scr", "msi", "bat", "cmd", "com", "pif", "jar", "vbs", "ps1", "lnk"}
+ARCHIVE_EXT = {"zip", "rar", "7z", "tar", "gz"}
+DECOY_EXT = r"(?:jpg|jpeg|png|gif|mp3|mp4|ogg|wav|pdf|docx?|xlsx?|txt|heic|webp|mov)"
+SHORTENERS = ("bit.ly", "tinyurl.com", "cutt.ly", "clck.ru", "is.gd", "t.ly", "rebrand.ly", "shorturl.at",
+              "goo.gl", "ow.ly", "tiny.cc", "rb.gy", "vk.cc")
+BAD_TLDS = (".xyz", ".top", ".click", ".site", ".online", ".icu", ".shop", ".cc", ".buzz", ".pw", ".tk",
+            ".ml", ".ga", ".cf", ".gq", ".work", ".fun")
+
+# (kalit, ball, sabab matni, regex) — hammasi kichik harfga o'tkazilgan matnda qidiriladi
+_SCAM_RULES = [
+    ("vote", 35, "«Ovoz bering» firibgarligi belgisi",
+     r"ovoz\s*(?:ber|bos|tashla|yubor|qo'y)|ovozingiz|проголосу|отда(?:й|и)те?\s+(?:свой\s+)?голос|голос\s+за\s+меня|vote\s+(?:for|me)"),
+    ("prize", 30, "Yutuq / sovg'a va'dasi",
+     r"yutdingiz|yutib\s*oldingiz|bepul\s*premium|premium\s*(?:sovg|bepul|hadya)|вы\s+выиграли|бесплатн\w+\s+premium"),
+    ("code", 45, "Tasdiqlash (SMS) kodini so'rash",
+     r"(?:sms|tasdiqlash|kirish|telegram|login)\s*kod\w*\s*(?:ni)?\s*(?:ayt|yubor|jo'nat|kiriting)|kodni\s*(?:ayt|yubor|jo'nat)|код\s+из\s+(?:смс|sms)|скажите\s+код|пришл\w+\s+код"),
+    ("card", 20, "Karta / parol ma'lumotini so'rash",
+     r"\bcvv\b|\bcvc\b|karta\s*(?:raqam|ma'lumot)\w*\s*(?:ni)?\s*(?:yubor|kirit|ayt|jo'nat)|parol\w*\s*(?:ni)?\s*(?:yubor|ayt|kirit)|номер\s+карты|пароль"),
+    ("urgent", 20, "Shoshiltirish / qo'rqitish uslubi",
+     r"zudlik\s*bilan|akkaunt\w*\s*(?:bloklan|o'chiril)|bloklanadi|срочно|аккаунт\w*\s+(?:заблокир|удал)|hurmatli\s+foydalanuvchi"),
+    ("apktxt", 30, "Ilova o'rnatishga undash",
+     r"\.apk\b|apk\s*(?:fayl|ilova)|ilovani\s*(?:o'rnat|yuklab)|установите\s+приложение|скачайте\s+приложение"),
+]
+_SCAM_RULES = [(k, s, r, re.compile(p)) for k, s, r, p in _SCAM_RULES]
+_URL_RE = re.compile(
+    r"(?:https?://|www\.)\S+|\b(?:t\.me|telegram\.me)/\S+|"
+    r"\b[a-z0-9][a-z0-9-]*\.(?:uz|ru|com|net|org|xyz|top|click|site|online|icu|shop|cc|me|ly|gl|app|link|live|buzz|tk)\b/?\S*")
+
+
+def apk_now():
+    return datetime.now(TASHKENT_TZ).replace(tzinfo=None)
+
+
+def apk_parse(s):
+    try:
+        return datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+
+
+def apk_price(u_data):
+    return APK_PRICE_PREMIUM if get_active_paid_plan(u_data) and u_data.get("plan") == "Premium" else APK_PRICE
+
+
+def apk_access(u_data):
+    """-> (holat, tugash_vaqti): 'paid' | 'trial' | 'expired' | 'none'"""
+    now = apk_now()
+    paid = apk_parse(u_data.get("apk_paid_until"))
+    if paid and paid > now:
+        return "paid", paid
+    trial = apk_parse(u_data.get("apk_trial_start"))
+    if trial:
+        end = trial + timedelta(hours=APK_TRIAL_HOURS)
+        if end > now:
+            return "trial", end
+        return "expired", None
+    if paid:
+        return "expired", None
+    return "none", None
+
+
+def apk_try_activate(u_data):
+    """Yoqishga urinadi. -> (muvaffaqiyat, xabar)"""
+    st, _ = apk_access(u_data)
+    if st == "none":
+        u_data["apk_trial_start"] = apk_now().strftime("%Y-%m-%d %H:%M:%S")
+        u_data["apk_guard_active"] = True
+        return True, f"🎁 {APK_TRIAL_HOURS} soatlik BEPUL sinov boshlandi! APK qo'riqchi yoqildi."
+    if st in ("trial", "paid"):
+        u_data["apk_guard_active"] = True
+        return True, "✅ APK qo'riqchi yoqildi!"
+    u_data["apk_guard_active"] = False
+    return False, f"⏳ Sinov/obuna muddati tugagan. Davom etish: {apk_price(u_data):,} so'm / {APK_DAYS} kun — «APK qo'riqchi» menyusidan oling."
+
+
+def _host_of(u):
+    u = re.sub(r"^[a-z]+://", "", u.lower().strip())
+    return re.split(r"[/?#:]", u, maxsplit=1)[0].removeprefix("www.")
+
+
+def scan_message(message):
+    """Xabarni firibgarlik belgilari bo'yicha baholaydi. -> {score, reasons, links, kind}"""
+    score, reasons, links, kind = 0, [], [], "scam"
+    seen_reasons = set()
+
+    def add(pts, why):
+        nonlocal score
+        if why not in seen_reasons:
+            seen_reasons.add(why)
+            score += pts
+            reasons.append(why)
+
+    raw = message.text or message.caption or ""
+    text = raw.lower().replace("ʻ", "'").replace("’", "'").replace("ʼ", "'").replace("`", "'")
+
+    # --- faylllar ---
+    doc = message.document
+    if doc:
+        name = (doc.file_name or "").lower()
+        ext = name.rsplit(".", 1)[-1] if "." in name else ""
+        mime = (doc.mime_type or "").lower()
+        if ext in HARD_EXT or mime == "application/vnd.android.package-archive":
+            kind = "apk"
+            add(100, "Android o'rnatuvchi fayl (.apk) — telefonni yuqtirishi mumkin" if ext in ("apk", "xapk", "apks", "apkm") or "android" in mime
+                else f"Xavfli dastur fayli (.{ext})")
+        if re.search(r"\." + DECOY_EXT + r"\.(?:apk|xapk|exe|scr|bat|jar|vbs|msi|cmd)$", name):
+            add(20, "Rasm/audio niqobidagi virus fayl (ikki qavatli kengaytma)")
+        if "\u202e" in name:
+            add(60, "Fayl nomida yashirin belgi (kengaytmani yashirish hiylasi)")
+        if ext in ARCHIVE_EXT:
+            add(15, "Arxiv fayl")
+
+    # --- matn belgilari ---
+    hit_vote = False
+    for key, pts, why, rx in _SCAM_RULES:
+        if rx.search(text):
+            add(pts, why)
+            if key == "vote":
+                hit_vote = True
+
+    # --- havolalar ---
+    urls = [m.group(0).rstrip(").,;!") for m in _URL_RE.finditer(text)]
+    for e in (message.entities or message.caption_entities or []):
+        try:
+            if e.type == "text_link" and e.url:
+                urls.append(e.url)
+                label = (e.extract_from(raw) or "").lower()
+                if re.search(r"[a-z0-9-]+\.[a-z]{2,}", label) and _host_of(e.url) not in label:
+                    add(30, "Havola yozuvi va haqiqiy manzili farq qiladi (yashirin havola)")
+        except Exception:
+            pass
+    try:
+        rm = message.reply_markup
+        if rm and rm.inline_keyboard:
+            for row in rm.inline_keyboard:
+                for b in row:
+                    if getattr(b, "url", None) or getattr(b, "web_app", None):
+                        urls.append(b.url or "webapp")
+                        add(25, "Xabarda havola-tugma bor")
+    except Exception:
+        pass
+    if getattr(message, "via_bot", None):
+        add(15, "Bot orqali yuborilgan")
+
+    uniq = []
+    for u in urls:
+        if u not in uniq:
+            uniq.append(u)
+    links = uniq[:3]
+    if uniq:
+        add(10, "Havola bor")
+    for u in uniq:
+        host, low = _host_of(u), u.lower()
+        if any(host == s or host.endswith("." + s) for s in SHORTENERS):
+            add(25, "Qisqartirilgan (yashirin) havola")
+        elif host in ("t.me", "telegram.me"):
+            if re.search(r"bot\b|bot/|\?start=|_bot", low):
+                add(25, "Telegram bot havolasi")
+        elif "openbudget" in low or "ochiqbyudjet" in low or "ochiq-byudjet" in low:
+            if not (host == "openbudget.uz" or host.endswith(".openbudget.uz")):
+                add(40, "Soxta «Ochiq byudjet» sayti")
+        elif host.endswith(BAD_TLDS):
+            add(15, "Shubhali domen")
+        elif re.fullmatch(r"\d+\.\d+\.\d+\.\d+", host):
+            add(25, "IP manzilli sayt")
+
+    if hit_vote and uniq and message.photo:
+        add(15, "Rasm + «ovoz bering» + havola (keng tarqalgan aldov)")
+
+    return {"score": score, "reasons": reasons, "links": links, "kind": kind}
+
+
+def defang(u):
+    return esc(u.replace("http", "hxxp").replace(".", "[.]")[:70])
+
+
+async def guard_delete(conn_id, message_id):
+    try:
+        await bot.delete_business_messages(business_connection_id=conn_id, message_ids=[message_id])
+        return True, ""
+    except Exception as e:
+        return False, str(e)
+
+
 APK_WARNING_TEXT = (
-    "🚫 <b>Bu faylni OCHMANG va o'rnatmang!</b> 🚫\n"
+    "🚫 <b>Bu xabar / faylni OCHMANG va o'rnatmang!</b> 🚫\n"
     "━━━━━━━━━━━━━━━\n"
-    "🛡 Xavfsizlik uchun APK qo'riqchi bu faylni ataylab avtomatik ochmaydi.\n\n"
-    "⚠️ Notanish manbadan kelgan APK fayllar orqali firibgarlar quyidagilarni amalga oshirishi mumkin:\n"
-    "💳 Kartangizdagi barcha pulni o'g'irlash\n"
-    "🔐 Shaxsiy va maxfiy ma'lumotlaringizni hammaga oshkor qilish\n"
-    "📲 Telefoningizni masofadan boshqarib olish\n\n"
-    "❗️ Hech qachon notanish odam yuborgan APK faylni o'rnatmang. Agar o'rnatib bo'lgan bo'lsangiz — "
-    "darhol internetni o'chiring va mutaxassisga yoki bankingizga murojaat qiling."
+    "🛡 APK qo'riqchi uni ataylab sizga ochib ko'rsatmaydi.\n\n"
+    "⚠️ Bunday firibgarlik orqali jinoyatchilar:\n"
+    "💳 Kartangizdagi barcha pulni o'g'irlashi\n"
+    "🔐 Shaxsiy va maxfiy ma'lumotlaringizni hammaga oshkor qilishi\n"
+    "📲 Telefoningizni masofadan boshqarib olishi mumkin\n\n"
+    "❗️ «Menga ovoz bering» deb rasm yuborish, .apk fayl, «kodni ayting» — bularning hammasi aldov.\n"
+    "Agar bosib yoki o'rnatib qo'ygan bo'lsangiz — darhol internetni o'chiring, bankingizga qo'ng'iroq qilib kartani bloklang."
 )
 
 
-async def handle_incoming_apk(owner_id, message, u_data):
-    """Business chatga APK fayl kelganda uni ro'yxatga qo'shadi va egasini ogohlantiradi — faylning o'zini ochmaydi."""
-    doc = message.document
-    chat = message.chat
-    chat_title = chat.title or chat.full_name or chat.first_name or "Noma'lum chat"
-    sender = message.from_user.full_name if message.from_user else "Noma'lum"
-    sender_id = message.from_user.id if message.from_user else None
-    sender_username = message.from_user.username if message.from_user else None
-    file_name = doc.file_name or "noma'lum.apk"
+async def apk_expire(owner_id, u_data):
+    """Sinov/obuna tugaganda qo'riqchini o'chiradi va egasiga bir marta xabar beradi."""
+    u_data["apk_guard_active"] = False
+    save_db(db)
+    try:
+        await bot.send_message(
+            owner_id,
+            "⏳🛡 <b>APK qo'riqchi to'xtadi</b>\n━━━━━━━━━━━━━━━\n"
+            "Bepul sinov / obuna muddati tugadi — endi firibgarlik xabarlari <b>tekshirilmayapti</b>.\n"
+            f"Davom ettirish: <b>{apk_price(u_data):,} so'm / {APK_DAYS} kun</b>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ibtn("💳 Obuna olish", callback_data="apk_buy", style="success")]]),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
+
+async def guard_scan_and_act(message, owner_id, u_data):
+    """Business chatga kelgan xabarni tekshiradi. Xavfli (HIGH) bo'lsa True qaytaradi — xabar keshlanmaydi/qayta yuborilmaydi."""
+    global apk_alert_seq
+    if not u_data.get("apk_guard_active", False):
+        return False
+    st, _ = apk_access(u_data)
+    if st not in ("trial", "paid"):
+        await apk_expire(owner_id, u_data)
+        return False
+    sender_id = message.from_user.id if message.from_user else None
+    if sender_id and str(sender_id) in (u_data.get("apk_trusted") or {}):
+        return False
+
+    res = scan_message(message)
+    if res["score"] < 40:
+        return False
+    level = "high" if res["score"] >= 70 else "medium"
+
+    conn_id, chat = message.business_connection_id, message.chat
+    key = (conn_id, chat.id, message.message_id)
+    if apk_seen.get(key) == level:
+        return level == "high"
+    apk_seen[key] = level
+    while len(apk_seen) > APK_SEEN_LIMIT:
+        apk_seen.popitem(last=False)
+
+    mode = u_data.get("apk_mode", "delete")
+    deleted, err = False, ""
+    if level == "high" and mode == "delete":
+        deleted, err = await guard_delete(conn_id, message.message_id)
+
+    if level == "high":
+        u_data["apk_blocked"] = u_data.get("apk_blocked", 0) + (1 if deleted else 0)
+    u_data["apk_warned"] = u_data.get("apk_warned", 0) + (0 if deleted else 1)
+    save_db(db)
+
+    sender = message.from_user.full_name if message.from_user else "Noma'lum"
+    sender_username = message.from_user.username if message.from_user else None
+    chat_title = chat.title or chat.full_name or chat.first_name or "Noma'lum chat"
+    doc = message.document
+    title = (doc.file_name if doc and doc.file_name else (message.text or message.caption or "xabar"))[:40]
+
+    apk_alert_seq += 1
+    seq = apk_alert_seq
     bucket = apk_alerts.setdefault(owner_id, OrderedDict())
-    alert_id = f"{message.business_connection_id}:{chat.id}:{message.message_id}"
-    bucket[alert_id] = {
-        "file_name": file_name,
-        "sender": sender,
-        "sender_id": sender_id,
-        "sender_username": sender_username,
-        "chat_title": chat_title,
-        "time": datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d %H:%M"),
+    bucket[seq] = {
+        "title": title, "level": level, "sender": sender, "sender_id": sender_id,
+        "sender_username": sender_username, "chat_title": chat_title, "reasons": res["reasons"],
+        "links": res["links"], "deleted": deleted, "time": apk_now().strftime("%d.%m %H:%M"),
     }
     while len(bucket) > APK_ALERTS_LIMIT:
         bucket.popitem(last=False)
 
+    if deleted:
+        status = "🧹 Xabar <b>avtomatik o'chirildi</b> — siz uni ko'rmadingiz ham."
+    elif level == "high" and mode == "delete":
+        status = ("⚠️ O'chirib bo'lmadi. Telegram → Sozlamalar → Business → Chatbots'da botga "
+                  "<b>«Xabarlarni o'chirish»</b> ruxsatini bering.")
+    else:
+        status = "👁 Xabar o'chirilmadi (ogohlantirish rejimi / shubhali daraja) — <b>ochmang</b>."
+    head = "🔴🛡 <b>XAVFLI xabar to'sildi!</b>" if level == "high" else "🟡🛡 <b>Shubhali xabar aniqlandi</b>"
+    why = "\n".join(f"• {esc(r)}" for r in res["reasons"][:5])
+    links_txt = ("\n🔗 Havola (xavfsiz ko'rinishda): <code>" + "</code>, <code>".join(defang(u) for u in res["links"]) + "</code>") if res["links"] else ""
     try:
         await bot.send_message(
             owner_id,
-            "🛡📦 <b>Diqqat! Sizga APK fayl yuborildi</b> 📦🛡\n"
-            "━━━━━━━━━━━━━━━\n"
+            f"{head}\n━━━━━━━━━━━━━━━\n"
             f"💬 Chat: <b>{esc(chat_title)}</b>\n"
             f"👤 Kim yubordi: <b>{esc(sender)}</b>\n"
             f"{person_line(sender_id, sender_username)}"
-            f"📦 Fayl nomi: <code>{esc(file_name)}</code>\n\n"
-            "🛡 APK qo'riqchi bu faylni xavfsizlik maqsadida avtomatik ochmadi.",
+            f"📊 Xavf bali: <b>{min(res['score'], 100)}/100</b>\n"
+            f"🔎 Sabablar:\n{why}{links_txt}\n\n{status}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [ibtn("👁 Ko'rish", callback_data=f"apkview:{alert_id}", style="danger")]
+                [ibtn("👁 Nima bu?", callback_data=f"apkv:{seq}", style="danger"),
+                 ibtn("✅ Ishonchli odam", callback_data=f"apkt:{seq}", style="success")],
+                [ibtn("📣 Do'stlarni ogohlantirish", callback_data="apkshare", style="primary")],
             ]),
             parse_mode="HTML",
         )
     except Exception as e:
         print(f"APK qo'riqchi xabar yuborishda xato ({owner_id}):", e)
-
-
-@dp.callback_query(F.data.startswith("apkview:"))
-async def apkview_cb(call: types.CallbackQuery):
-    """Ro'yxatdagi APK'ni 'ko'rish' — fayl ochilmaydi, faqat xavfsizlik ogohlantirishi ko'rsatiladi."""
-    await call.answer()
-    try:
-        await call.message.answer(APK_WARNING_TEXT, parse_mode="HTML")
-    except Exception:
-        pass
+    return level == "high"
 
 
 @dp.business_message()
@@ -1792,15 +2035,15 @@ async def cache_business_message(message: types.Message):
         return
 
     try:
+        if await guard_scan_and_act(message, owner_id, u_data):
+            return   # xavfli xabar: avto-javob ham, kesh ham yo'q
+    except Exception as e:
+        print(f"APK qo'riqchi xatosi ({owner_id}):", e)
+
+    try:
         await maybe_autoreply(message, owner_id, u_data)
     except Exception as e:
         print("Avto javob xatosi:", e)
-
-    if u_data.get("apk_guard_active", False) and message.document and is_apk_file(message.document):
-        try:
-            await handle_incoming_apk(owner_id, message, u_data)
-        except Exception as e:
-            print(f"APK qo'riqchi xatosi ({owner_id}):", e)
 
     if not u_data.get("antidelete_active", False):
         return
@@ -1829,6 +2072,12 @@ async def handle_edited_business_message(message: types.Message):
     if not owner_id:
         return
     u_data = get_user_data(owner_id)
+    if not (message.from_user and message.from_user.id == owner_id):
+        try:
+            if await guard_scan_and_act(message, owner_id, u_data):
+                return
+        except Exception as e:
+            print(f"APK qo'riqchi (tahrir) xatosi ({owner_id}):", e)
     if not u_data.get("antidelete_active", False):
         return
     if message.from_user and message.from_user.id == owner_id:
@@ -2140,49 +2389,79 @@ async def recheck_chatctl_cb(call: types.CallbackQuery):
         pass
 
 
-# ======================= APK QO'RIQCHI =======================
-def apk_guard_text(u_data, missing=None):
-    if missing:
-        status = "⚠️ Ruxsat yetarli emas"
-    elif u_data.get("apk_guard_active", False):
-        status = "✅ Yoqilgan"
+# ======================= APK QO'RIQCHI (menyu) =======================
+def apk_left_text(end):
+    secs = max(int((end - apk_now()).total_seconds()), 0)
+    d, h, m = secs // 86400, (secs % 86400) // 3600, (secs % 3600) // 60
+    return (f"{d} kun " if d else "") + f"{h} soat {m} daqiqa"
+
+
+def apk_guard_text(u_data):
+    on = u_data.get("apk_guard_active", False)
+    st, end = apk_access(u_data)
+    if st == "trial":
+        sub = f"🎁 Bepul sinov: <b>{apk_left_text(end)}</b> qoldi"
+    elif st == "paid":
+        sub = f"💎 Obuna: <b>{end.strftime('%d.%m.%Y %H:%M')}</b> gacha"
+    elif st == "expired":
+        sub = f"⏳ Muddat tugagan — <b>{apk_price(u_data):,} so'm / {APK_DAYS} kun</b>"
     else:
-        status = "⭕️ O'chiq"
-    warn = ""
-    if missing:
-        warn = (
-            f"\n\n⚠️ Yetishmayotgan ruxsat: <b>{', '.join(missing)}</b>\n"
-            "Sozlamalar → Telegram Business → Chatbots bo'limida botga shu ruxsatni bering, "
-            "so'ng 🔄 tugmasini bosing."
-        )
+        sub = f"🎁 <b>{APK_TRIAL_HOURS} soatlik BEPUL sinov</b> mavjud (keyin {apk_price(u_data):,} so'm / {APK_DAYS} kun)"
+    mode = "🧹 Ogohlantir + avtomatik o'chir" if u_data.get("apk_mode", "delete") == "delete" else "👁 Faqat ogohlantir"
+    trusted = len(u_data.get("apk_trusted") or {})
     return (
-        "🛡📦 <b>APK qo'riqchi</b> 📦🛡\n"
+        "🛡 <b>APK qo'riqchi</b> — firibgarlardan himoya 🛡\n"
         "━━━━━━━━━━━━━━━\n"
-        f"📡 Holati: <b>{status}</b>\n\n"
-        "Yoqilgan bo'lsa, chatingizga kimdir <b>.apk</b> fayl (Android ilova) yuborsa — men uni avtomatik "
-        "ochmayman, sizga darhol xabar beraman va pastdagi ro'yxatda saqlab qo'yaman.\n\n"
-        "⚠️ <b>Nega bu muhim?</b>\n"
-        "Notanish odamlar yuborgan APK fayllarni o'rnatish orqali firibgarlar bank kartangizdagi pulni "
-        "va shaxsiy ma'lumotlaringizni o'g'irlab, hatto hammaga oshkor qilishi mumkin. "
-        "Shu sababli bunday fayllarni hech qachon o'zingiz ochmang!\n\n"
-        "ℹ️ Bu funksiya Telegram Business ulanishi orqali ishlaydi (Chat nazorati bilan bir xil ruxsat kerak)."
-        f"{warn}"
+        f"📡 Holati: <b>{'✅ Yoqilgan' if on else '⭕️ O‘chiq'}</b>\n"
+        f"{sub}\n"
+        f"⚙️ Rejim: <b>{mode}</b>\n"
+        f"📈 To'silgan: <b>{u_data.get('apk_blocked', 0)}</b> · Ogohlantirilgan: <b>{u_data.get('apk_warned', 0)}</b> · Ishonchli: <b>{trusted}</b>\n\n"
+        "<b>Nimalardan himoya qiladi:</b>\n"
+        "📦 .apk / .exe va rasm-audio niqobidagi virus fayllar\n"
+        "🗳 «Menga ovoz bering» + rasm + havola (soxta Ochiq byudjet)\n"
+        "🔑 SMS / tasdiqlash kodini so'rash\n"
+        "🎁 «Premium yutdingiz» kabi aldovlar\n"
+        "🔗 Qisqartirilgan va soxta havolalar\n\n"
+        "✅ <b>Oddiy odamlarning xabarlariga tegilmaydi</b> — faqat bir nechta xavf belgisi birga kelganda "
+        "o'chiriladi, shubhali bo'lsa faqat ogohlantiriladi. Ishonchli odamni ro'yxatga qo'shsangiz, uni umuman tekshirmaydi.\n\n"
+        "ℹ️ O'chirish uchun Telegram → Sozlamalar → Business → Chatbots'da botga <b>«Xabarlarni o'chirish»</b> ruxsatini bering."
     )
 
 
-def apk_guard_kb(u_data, owner_id, missing=None):
+def apk_guard_kb(u_data, owner_id):
+    on = u_data.get("apk_guard_active", False)
+    st, _ = apk_access(u_data)
+    price = apk_price(u_data)
     rows = []
-    if not missing:
-        on = u_data.get("apk_guard_active", False)
-        rows.append([ibtn("⭕️ O'chirish" if on else "✅ Yoqish", callback_data="toggle_apkguard",
-                          style="danger" if on else "success")])
+    if on:
+        rows.append([ibtn("⭕️ O'chirish", callback_data="toggle_apkguard", style="danger")])
+    elif st == "none":
+        rows.append([ibtn(f"🎁 {APK_TRIAL_HOURS} soat BEPUL boshlash", callback_data="toggle_apkguard", style="success")])
+    elif st in ("trial", "paid"):
+        rows.append([ibtn("✅ Yoqish", callback_data="toggle_apkguard", style="success")])
+    else:
+        rows.append([ibtn(f"💳 Obuna olish — {price:,} so'm", callback_data="apk_buy", style="success")])
+    if st in ("trial", "paid"):
+        rows.append([ibtn(f"💎 {'Uzaytirish' if st == 'paid' else 'Obuna olish'} — {price:,} so'm / {APK_DAYS} kun",
+                          callback_data="apk_buy", style="primary")])
+    mode_del = u_data.get("apk_mode", "delete") == "delete"
+    rows.append([ibtn("🧹 Rejim: o'chir ✅" if mode_del else "👁 Rejim: faqat ogohlantir ✅", callback_data="apk_mode")])
+    rows.append([ibtn(f"👥 Ishonchli odamlar ({len(u_data.get('apk_trusted') or {})})", callback_data="apktr_list"),
+                 ibtn("📣 Ulashish", callback_data="apkshare")])
     bucket = apk_alerts.get(owner_id)
     if bucket:
-        for alert_id, info in list(bucket.items())[-10:][::-1]:
-            label = f"📦 {info['time']} — {info['file_name']}"
-            rows.append([ibtn(label[:64], callback_data=f"apkview:{alert_id}")])
+        for seq, info in list(bucket.items())[-6:][::-1]:
+            icon = "🔴" if info["level"] == "high" else "🟡"
+            rows.append([ibtn(f"{icon} {info['time']} — {info['title']}"[:60], callback_data=f"apkv:{seq}")])
     rows.append([ibtn("🔄 Ruxsatlarni qayta tekshirish", callback_data="recheck_apkguard", style="primary")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def apk_refresh(call, user_id, u_data):
+    try:
+        await call.message.edit_text(apk_guard_text(u_data), reply_markup=apk_guard_kb(u_data, user_id), parse_mode="HTML")
+    except Exception:
+        pass
 
 
 @dp.message(F.text == "APK qo'riqchi 🛡")
@@ -2190,7 +2469,6 @@ async def apk_guard_menu(message: types.Message):
     user_id = message.from_user.id
     u_data = get_user_data(user_id)
     conn, st = await verify_business_connection(user_id, u_data)
-
     if st == "gone":
         text, kb = await chatctl_guide_view()
         text = text.replace("Chat nazorati", "APK qo'riqchi", 1)
@@ -2199,10 +2477,7 @@ async def apk_guard_menu(message: types.Message):
     if st == "error":
         await message.answer("❌ Telegram bilan bog'lanib bo'lmadi, birozdan so'ng qayta urinib ko'ring.")
         return
-
-    missing = chatctl_missing(conn, user_id) if conn else []
-    await message.answer(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
-                         parse_mode="HTML")
+    await message.answer(apk_guard_text(u_data), reply_markup=apk_guard_kb(u_data, user_id), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "toggle_apkguard")
@@ -2214,18 +2489,35 @@ async def toggle_apkguard_cb(call: types.CallbackQuery):
         await call.answer("⚠️ Bot Telegram Business orqali ulanmagan. Avval ruxsat bering.", show_alert=True)
         await show_chatctl_guide(call)
         return
-    missing = chatctl_missing(conn, user_id) if conn else []
-    if missing:
+    if u_data.get("apk_guard_active", False):
         u_data["apk_guard_active"] = False
-        save_db(db)
-        await call.answer("⚠️ Yetishmayotgan ruxsat: " + ", ".join(missing), show_alert=True)
+        msg = "⭕️ APK qo'riqchi o'chirildi."
     else:
-        u_data["apk_guard_active"] = not u_data.get("apk_guard_active", False)
-        save_db(db)
-        await call.answer("✅ APK qo'riqchi yoqildi!" if u_data["apk_guard_active"] else "⭕️ APK qo'riqchi o'chirildi.")
+        _, msg = apk_try_activate(u_data)
+    save_db(db)
+    await call.answer(msg[:190], show_alert=True)
+    await apk_refresh(call, user_id, u_data)
+
+
+@dp.callback_query(F.data == "toggle_apkguard_s")
+async def toggle_apkguard_settings_cb(call: types.CallbackQuery):
+    """Soat sozlamalari ichidagi tugma."""
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    conn, st = await verify_business_connection(user_id, u_data)
+    if st != "ok":
+        await call.answer("⚠️ Bot Telegram Business orqali ulanmagan. Avval «APK qo'riqchi 🛡» bo'limidan ulang.", show_alert=True)
+        return
+    if u_data.get("apk_guard_active", False):
+        u_data["apk_guard_active"] = False
+        msg = "⭕️ APK qo'riqchi o'chirildi."
+    else:
+        _, msg = apk_try_activate(u_data)
+    save_db(db)
+    await call.answer(msg[:190], show_alert=True)
+    text, kb = settings_panel(u_data)
     try:
-        await call.message.edit_text(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
-                                     parse_mode="HTML")
+        await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
     except Exception:
         pass
 
@@ -2236,25 +2528,141 @@ async def recheck_apkguard_cb(call: types.CallbackQuery):
     u_data = get_user_data(user_id)
     conn, st = await verify_business_connection(user_id, u_data)
     if st == "gone":
-        await call.answer(
-            "⚠️ Ulanish topilmadi. Sozlamalar → Telegram Business → Chatbots orqali botni qo'shing va hamma ruxsatlarni bering.",
-            show_alert=True,
-        )
+        await call.answer("⚠️ Ulanish topilmadi. Sozlamalar → Telegram Business → Chatbots orqali botni qo'shing.", show_alert=True)
         await show_chatctl_guide(call)
         return
     if st == "error":
         await call.answer("❌ Tekshirib bo'lmadi, birozdan so'ng qayta urinib ko'ring.", show_alert=True)
         return
+    rights = getattr(conn, "rights", None)
+    can_del = bool(getattr(rights, "can_delete_all_messages", False)) if rights else False
+    await call.answer(
+        "✅ Ulanish joyida. " + ("O'chirish ruxsati bor." if can_del else
+                                 "⚠️ «Xabarlarni o'chirish» ruxsati yo'q — faqat ogohlantirish ishlaydi."),
+        show_alert=True)
+    await apk_refresh(call, user_id, u_data)
 
-    missing = chatctl_missing(conn, user_id)
+
+@dp.callback_query(F.data == "apk_mode")
+async def apk_mode_cb(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    u_data["apk_mode"] = "warn" if u_data.get("apk_mode", "delete") == "delete" else "delete"
     save_db(db)
-    await call.answer("✅ Hammasi joyida!" if not missing else "⚠️ Yetishmayotgan ruxsat: " + ", ".join(missing),
-                      show_alert=True)
+    await call.answer("🧹 Xavfli xabarlar o'chiriladi." if u_data["apk_mode"] == "delete" else "👁 Faqat ogohlantiriladi.")
+    await apk_refresh(call, user_id, u_data)
+
+
+@dp.callback_query(F.data == "apk_buy")
+async def apk_buy_cb(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    price = apk_price(u_data)
+    if u_data.get("balance", 0) < price:
+        await call.answer(f"❌ Hisobingizda mablag' yetarli emas. Kerak: {price:,} so'm.", show_alert=True)
+        try:
+            await call.message.answer(
+                f"💰 APK qo'riqchi obunasi uchun <b>{price:,} so'm</b> kerak. Hisobingiz: <b>{u_data.get('balance', 0):,} so'm</b>.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ibtn("💰 Hisobni to'ldirish", callback_data="go_topup", style="success")]]),
+                parse_mode="HTML")
+        except Exception:
+            pass
+        return
+    u_data["balance"] -= price
+    cur = apk_parse(u_data.get("apk_paid_until"))
+    base = cur if cur and cur > apk_now() else apk_now()
+    u_data["apk_paid_until"] = (base + timedelta(days=APK_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    u_data["apk_guard_active"] = True
+    save_db(db)
+    await call.answer(f"🎉 Obuna faollashdi! {APK_DAYS} kun himoya ostidasiz.", show_alert=True)
+    await apk_refresh(call, user_id, u_data)
+
+
+@dp.callback_query(F.data.startswith("apkv:"))
+async def apkview_cb(call: types.CallbackQuery):
+    """'Nima bu?' — xavfli narsaning o'zi ochilmaydi, faqat ogohlantirish va sabablar ko'rsatiladi."""
+    await call.answer()
+    info = None
     try:
-        await call.message.edit_text(apk_guard_text(u_data, missing), reply_markup=apk_guard_kb(u_data, user_id, missing),
-                                     parse_mode="HTML")
+        info = apk_alerts.get(call.from_user.id, {}).get(int(call.data.split(":", 1)[1]))
     except Exception:
         pass
+    extra = ""
+    if info:
+        extra = (
+            f"👤 Yuborgan: <b>{esc(info['sender'])}</b> · 💬 {esc(info['chat_title'])}\n"
+            f"🕒 {info['time']} · {'🧹 o‘chirilgan' if info['deleted'] else '👁 o‘chirilmagan'}\n"
+            "🔎 Sabablar:\n" + "\n".join(f"• {esc(r)}" for r in info["reasons"][:6]) + "\n\n"
+        )
+    try:
+        await call.message.answer(extra + APK_WARNING_TEXT, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data.startswith("apkt:"))
+async def apk_trust_cb(call: types.CallbackQuery):
+    user_id = call.from_user.id
+    u_data = get_user_data(user_id)
+    try:
+        info = apk_alerts.get(user_id, {}).get(int(call.data.split(":", 1)[1]))
+    except Exception:
+        info = None
+    if not info or not info.get("sender_id"):
+        await call.answer("Bu odamni ro'yxatga qo'shib bo'lmadi.", show_alert=True)
+        return
+    trusted = u_data.setdefault("apk_trusted", {})
+    trusted[str(info["sender_id"])] = info["sender"][:30]
+    save_db(db)
+    await call.answer(f"✅ {info['sender'][:30]} ishonchli ro'yxatga qo'shildi — endi uning xabarlari tekshirilmaydi.", show_alert=True)
+
+
+@dp.callback_query(F.data == "apktr_list")
+async def apk_trusted_list_cb(call: types.CallbackQuery):
+    u_data = get_user_data(call.from_user.id)
+    trusted = u_data.get("apk_trusted") or {}
+    rows = [[ibtn(f"❌ {name}", callback_data=f"apktrd:{uid}")] for uid, name in list(trusted.items())[:20]]
+    rows.append([ibtn("🔙 Orqaga", callback_data="apk_back")])
+    text = ("👥 <b>Ishonchli odamlar</b>\n━━━━━━━━━━━━━━━\nBularning xabarlari tekshirilmaydi. Olib tashlash uchun ❌ bosing."
+            if trusted else "👥 Ishonchli odamlar ro'yxati bo'sh.\n\nXavf haqidagi xabarda «✅ Ishonchli odam» tugmasi orqali qo'shasiz.")
+    try:
+        await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows), parse_mode="HTML")
+    except Exception:
+        pass
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("apktrd:"))
+async def apk_trusted_del_cb(call: types.CallbackQuery):
+    u_data = get_user_data(call.from_user.id)
+    (u_data.get("apk_trusted") or {}).pop(call.data.split(":", 1)[1], None)
+    save_db(db)
+    await apk_trusted_list_cb(call)
+
+
+@dp.callback_query(F.data == "apk_back")
+async def apk_back_cb(call: types.CallbackQuery):
+    await call.answer()
+    await apk_refresh(call, call.from_user.id, get_user_data(call.from_user.id))
+
+
+@dp.callback_query(F.data == "apkshare")
+async def apk_share_cb(call: types.CallbackQuery):
+    await call.answer()
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}"
+    text = (
+        "⚠️ DIQQAT! Telegramda yangi firibgarlik tarqalmoqda:\n"
+        "• «Menga ovoz bering» deb rasm va havola yuboradilar\n"
+        "• .apk fayl yuborib «ilovani o'rnating» deydilar\n"
+        "• «Kodni ayting» deb SMS kod so'raydilar\n"
+        "Bularni OCHMANG — kartangizdagi pul va shaxsiy ma'lumotlaringiz o'g'irlanadi!\n\n"
+        f"🛡 Bunday xabarlarni bot o'zi to'sadi: {link} (APK qo'riqchi, 1 kun bepul)"
+    )
+    url = "https://t.me/share/url?url=" + quote(link) + "&text=" + quote(text)
+    await call.message.answer(
+        "📣 Yaqinlaringiz ham firibgarlarga tushmasligi uchun ogohlantirishni yuboring 👇",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ibtn("📤 Do'stlarga yuborish", url=url, style="success")]]))
 
 
 # ======================= AVTO JAVOB =======================
@@ -3335,6 +3743,8 @@ def tariffs_view(prefix="buy_plan_", changing=False):
         "> Online Mode: ✅\n"
         "> Soat fontlari: ✅\n\n"
         "━━━━━━━━━━━━━━━\n"
+        "🛡 <b>APK qo'riqchi</b> — firibgarlardan himoya\n"
+        f"💰 {APK_PRICE:,} so'm / oy (Premium: {APK_PRICE_PREMIUM:,}) · 🎁 1 kun BEPUL sinov\n\n"
         "💵 Ko'rsatilgan narxlar 1 oy uchun!\n"
         "👇 Tariflardan birini tanlang:"
     )
@@ -3487,6 +3897,9 @@ def settings_panel(u_data):
         st = "✅ Yoqilgan" if u_data.get("antidelete_active", False) else "⭕️ O'chiq"
         rows.append([InlineKeyboardButton(
             text=f"💬 Chat nazorati — o'chirilgan/tahrirlangan ({st})", callback_data="toggle_antidelete")])
+        ast = "✅ Yoqilgan" if u_data.get("apk_guard_active", False) else "⭕️ O'chiq"
+        rows.append([InlineKeyboardButton(
+            text=f"🛡 APK qo'riqchi — firibgarlikdan himoya ({ast})", callback_data="toggle_apkguard_s")])
     text = (
         f"⚙️ <b>✨ Soat sozlamalari ✨</b>\n"
         f"━━━━━━━━━━━━━━━\n"
@@ -4821,11 +5234,14 @@ async def bootstrap_from_github():
                 continue
             cur_fresh = (cur.get("plan", "Free") == "Free" and not cur.get("balance")
                          and not cur.get("tg_session") and not cur.get("biz_connection_id"))
-            if cur_fresh and (r.get("plan", "Free") != "Free" or r.get("balance")):
+            if cur_fresh and (r.get("plan", "Free") != "Free" or r.get("balance")
+                              or r.get("apk_trial_start") or r.get("apk_paid_until")):
                 db[uid] = copy.deepcopy(r)       # baza yo'qolgandan keyin qayta yaratilgan bo'sh yozuvni tiklaymiz
                 changed = True
                 continue
-            for k in ("tg_session", "clock_active", "biz_connection_id", "biz_can_name", "biz_can_bio", "biz_can_msg", "biz_can_read"):
+            for k in ("tg_session", "clock_active", "biz_connection_id", "biz_can_name", "biz_can_bio", "biz_can_msg", "biz_can_read",
+                      "antidelete_active", "apk_guard_active", "apk_mode", "apk_trial_start", "apk_paid_until",
+                      "apk_trusted", "apk_blocked", "apk_warned"):
                 if r.get(k) and not cur.get(k):
                     cur[k] = copy.deepcopy(r[k])
                     changed = True
