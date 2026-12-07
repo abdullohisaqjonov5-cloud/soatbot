@@ -1,4 +1,4 @@
- import asyncio
+import asyncio
 import copy
 import time
 import aiohttp
@@ -1710,10 +1710,6 @@ async def maybe_autoreply(message, owner_id, u_data):
 
 
 # ======================= APK QO'RIQCHI — firibgarlikdan himoya (dvigatel) =======================
-APK_TRIAL_HOURS = 24          # bepul sinov
-APK_PRICE = 9000              # so'm / 30 kun
-APK_PRICE_PREMIUM = 6000      # Premium tarifdagilar uchun chegirma
-APK_DAYS = 30
 APK_SEEN_LIMIT = 2000
 apk_seen = OrderedDict()      # (conn_id, chat_id, message_id) -> daraja (takroriy ogohlantirishni oldini oladi)
 apk_alert_seq = 0
@@ -1758,39 +1754,10 @@ def apk_parse(s):
         return None
 
 
-def apk_price(u_data):
-    return APK_PRICE_PREMIUM if get_active_paid_plan(u_data) and u_data.get("plan") == "Premium" else APK_PRICE
-
-
-def apk_access(u_data):
-    """-> (holat, tugash_vaqti): 'paid' | 'trial' | 'expired' | 'none'"""
-    now = apk_now()
-    paid = apk_parse(u_data.get("apk_paid_until"))
-    if paid and paid > now:
-        return "paid", paid
-    trial = apk_parse(u_data.get("apk_trial_start"))
-    if trial:
-        end = trial + timedelta(hours=APK_TRIAL_HOURS)
-        if end > now:
-            return "trial", end
-        return "expired", None
-    if paid:
-        return "expired", None
-    return "none", None
-
-
 def apk_try_activate(u_data):
-    """Yoqishga urinadi. -> (muvaffaqiyat, xabar)"""
-    st, _ = apk_access(u_data)
-    if st == "none":
-        u_data["apk_trial_start"] = apk_now().strftime("%Y-%m-%d %H:%M:%S")
-        u_data["apk_guard_active"] = True
-        return True, f"🎁 {APK_TRIAL_HOURS} soatlik BEPUL sinov boshlandi! APK qo'riqchi yoqildi."
-    if st in ("trial", "paid"):
-        u_data["apk_guard_active"] = True
-        return True, "✅ APK qo'riqchi yoqildi!"
-    u_data["apk_guard_active"] = False
-    return False, f"⏳ Sinov/obuna muddati tugagan. Davom etish: {apk_price(u_data):,} so'm / {APK_DAYS} kun — «APK qo'riqchi» menyusidan oling."
+    """APK qo'riqchi hamma uchun BEPUL — shunchaki yoqadi."""
+    u_data["apk_guard_active"] = True
+    return True, "✅ APK qo'riqchi yoqildi! Endi firibgarlik xabarlaridan himoyalangansiz."
 
 
 def _host_of(u):
@@ -1915,31 +1882,38 @@ APK_WARNING_TEXT = (
 )
 
 
-async def apk_expire(owner_id, u_data):
-    """Sinov/obuna tugaganda qo'riqchini o'chiradi va egasiga bir marta xabar beradi."""
-    u_data["apk_guard_active"] = False
-    save_db(db)
-    try:
+GUARD_RETURN_WARN = (
+    "🚨 <b>HAKER HUJUMI bo'lishi mumkin!</b> 🚨\n"
+    "Bu — <b>{who}</b> yuborgan va men o'chirib tashlagan narsa. Dalil sifatida saqlab, sizga ko'rsatyapman.\n"
+    "❌ <b>OCHMANG, BOSMANG, O'RNATMANG!</b> Aks holda kartangizdagi pul va shaxsiy ma'lumotlaringiz o'g'irlanishi mumkin."
+)
+
+
+async def guard_return_content(owner_id, message, sender):
+    """O'chirilgan xavfli xabarni (fayl/rasm/matn) ogohlantirish bilan egasiga qaytaradi."""
+    warn = GUARD_RETURN_WARN.format(who=esc(sender))
+    content, kind, file_id = extract_msg_content(message)
+    if file_id and kind != "text":
+        cap = warn
+        if content and not content.startswith("["):
+            cap += "\n\n📝 Yozuvi:\n<blockquote>" + defang_text(content)[:350] + "</blockquote>"
+        await resend_cached_media(owner_id, {"kind": kind, "file_id": file_id}, cap[:1000])
+    else:
         await bot.send_message(
-            owner_id,
-            "⏳🛡 <b>APK qo'riqchi to'xtadi</b>\n━━━━━━━━━━━━━━━\n"
-            "Bepul sinov / obuna muddati tugadi — endi firibgarlik xabarlari <b>tekshirilmayapti</b>.\n"
-            f"Davom ettirish: <b>{apk_price(u_data):,} so'm / {APK_DAYS} kun</b>",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ibtn("💳 Obuna olish", callback_data="apk_buy", style="success")]]),
-            parse_mode="HTML",
-        )
-    except Exception:
-        pass
+            owner_id, warn + "\n\n📝 Yozilgani (havolalar xavfsiz ko'rinishda):\n<blockquote>"
+            + defang_text(content or "")[:1500] + "</blockquote>", parse_mode="HTML")
+
+
+def defang_text(t):
+    t = esc(t)
+    t = re.sub(r"https?://", "hxxp://", t)
+    return re.sub(r"(?<=\w)\.(?=\w)", "[.]", t)
 
 
 async def guard_scan_and_act(message, owner_id, u_data):
     """Business chatga kelgan xabarni tekshiradi. Xavfli (HIGH) bo'lsa True qaytaradi — xabar keshlanmaydi/qayta yuborilmaydi."""
     global apk_alert_seq
     if not u_data.get("apk_guard_active", False):
-        return False
-    st, _ = apk_access(u_data)
-    if st not in ("trial", "paid"):
-        await apk_expire(owner_id, u_data)
         return False
     sender_id = message.from_user.id if message.from_user else None
     if sender_id and str(sender_id) in (u_data.get("apk_trusted") or {}):
@@ -1986,7 +1960,7 @@ async def guard_scan_and_act(message, owner_id, u_data):
         bucket.popitem(last=False)
 
     if deleted:
-        status = "🧹 Xabar <b>avtomatik o'chirildi</b> — siz uni ko'rmadingiz ham."
+        status = "🧹 Xabar <b>avtomatik o'chirildi</b>. Dalil sifatida pastda ogohlantirish bilan qaytarildi."
     elif level == "high" and mode == "delete":
         status = ("⚠️ O'chirib bo'lmadi. Telegram → Sozlamalar → Business → Chatbots'da botga "
                   "<b>«Xabarlarni o'chirish»</b> ruxsatini bering.")
@@ -2013,6 +1987,13 @@ async def guard_scan_and_act(message, owner_id, u_data):
         )
     except Exception as e:
         print(f"APK qo'riqchi xabar yuborishda xato ({owner_id}):", e)
+
+    # O'chirilgan bo'lsa — haker yuborgan narsaning o'zini ogohlantirish bilan egasiga qaytaramiz (dalil sifatida)
+    if deleted:
+        try:
+            await guard_return_content(owner_id, message, sender)
+        except Exception as e:
+            print(f"APK qo'riqchi: kontentni qaytarishda xato ({owner_id}):", e)
     return level == "high"
 
 
@@ -2390,30 +2371,15 @@ async def recheck_chatctl_cb(call: types.CallbackQuery):
 
 
 # ======================= APK QO'RIQCHI (menyu) =======================
-def apk_left_text(end):
-    secs = max(int((end - apk_now()).total_seconds()), 0)
-    d, h, m = secs // 86400, (secs % 86400) // 3600, (secs % 3600) // 60
-    return (f"{d} kun " if d else "") + f"{h} soat {m} daqiqa"
-
-
 def apk_guard_text(u_data):
     on = u_data.get("apk_guard_active", False)
-    st, end = apk_access(u_data)
-    if st == "trial":
-        sub = f"🎁 Bepul sinov: <b>{apk_left_text(end)}</b> qoldi"
-    elif st == "paid":
-        sub = f"💎 Obuna: <b>{end.strftime('%d.%m.%Y %H:%M')}</b> gacha"
-    elif st == "expired":
-        sub = f"⏳ Muddat tugagan — <b>{apk_price(u_data):,} so'm / {APK_DAYS} kun</b>"
-    else:
-        sub = f"🎁 <b>{APK_TRIAL_HOURS} soatlik BEPUL sinov</b> mavjud (keyin {apk_price(u_data):,} so'm / {APK_DAYS} kun)"
     mode = "🧹 Ogohlantir + avtomatik o'chir" if u_data.get("apk_mode", "delete") == "delete" else "👁 Faqat ogohlantir"
     trusted = len(u_data.get("apk_trusted") or {})
     return (
         "🛡 <b>APK qo'riqchi</b> — firibgarlardan himoya 🛡\n"
         "━━━━━━━━━━━━━━━\n"
         f"📡 Holati: <b>{'✅ Yoqilgan' if on else '⭕️ O‘chiq'}</b>\n"
-        f"{sub}\n"
+        "🎁 <b>Mutlaqo BEPUL</b>\n"
         f"⚙️ Rejim: <b>{mode}</b>\n"
         f"📈 To'silgan: <b>{u_data.get('apk_blocked', 0)}</b> · Ogohlantirilgan: <b>{u_data.get('apk_warned', 0)}</b> · Ishonchli: <b>{trusted}</b>\n\n"
         "<b>Nimalardan himoya qiladi:</b>\n"
@@ -2430,20 +2396,11 @@ def apk_guard_text(u_data):
 
 def apk_guard_kb(u_data, owner_id):
     on = u_data.get("apk_guard_active", False)
-    st, _ = apk_access(u_data)
-    price = apk_price(u_data)
     rows = []
     if on:
         rows.append([ibtn("⭕️ O'chirish", callback_data="toggle_apkguard", style="danger")])
-    elif st == "none":
-        rows.append([ibtn(f"🎁 {APK_TRIAL_HOURS} soat BEPUL boshlash", callback_data="toggle_apkguard", style="success")])
-    elif st in ("trial", "paid"):
-        rows.append([ibtn("✅ Yoqish", callback_data="toggle_apkguard", style="success")])
     else:
-        rows.append([ibtn(f"💳 Obuna olish — {price:,} so'm", callback_data="apk_buy", style="success")])
-    if st in ("trial", "paid"):
-        rows.append([ibtn(f"💎 {'Uzaytirish' if st == 'paid' else 'Obuna olish'} — {price:,} so'm / {APK_DAYS} kun",
-                          callback_data="apk_buy", style="primary")])
+        rows.append([ibtn("✅ Yoqish (bepul)", callback_data="toggle_apkguard", style="success")])
     mode_del = u_data.get("apk_mode", "delete") == "delete"
     rows.append([ibtn("🧹 Rejim: o'chir ✅" if mode_del else "👁 Rejim: faqat ogohlantir ✅", callback_data="apk_mode")])
     rows.append([ibtn(f"👥 Ishonchli odamlar ({len(u_data.get('apk_trusted') or {})})", callback_data="apktr_list"),
@@ -2550,31 +2507,6 @@ async def apk_mode_cb(call: types.CallbackQuery):
     u_data["apk_mode"] = "warn" if u_data.get("apk_mode", "delete") == "delete" else "delete"
     save_db(db)
     await call.answer("🧹 Xavfli xabarlar o'chiriladi." if u_data["apk_mode"] == "delete" else "👁 Faqat ogohlantiriladi.")
-    await apk_refresh(call, user_id, u_data)
-
-
-@dp.callback_query(F.data == "apk_buy")
-async def apk_buy_cb(call: types.CallbackQuery):
-    user_id = call.from_user.id
-    u_data = get_user_data(user_id)
-    price = apk_price(u_data)
-    if u_data.get("balance", 0) < price:
-        await call.answer(f"❌ Hisobingizda mablag' yetarli emas. Kerak: {price:,} so'm.", show_alert=True)
-        try:
-            await call.message.answer(
-                f"💰 APK qo'riqchi obunasi uchun <b>{price:,} so'm</b> kerak. Hisobingiz: <b>{u_data.get('balance', 0):,} so'm</b>.",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[ibtn("💰 Hisobni to'ldirish", callback_data="go_topup", style="success")]]),
-                parse_mode="HTML")
-        except Exception:
-            pass
-        return
-    u_data["balance"] -= price
-    cur = apk_parse(u_data.get("apk_paid_until"))
-    base = cur if cur and cur > apk_now() else apk_now()
-    u_data["apk_paid_until"] = (base + timedelta(days=APK_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
-    u_data["apk_guard_active"] = True
-    save_db(db)
-    await call.answer(f"🎉 Obuna faollashdi! {APK_DAYS} kun himoya ostidasiz.", show_alert=True)
     await apk_refresh(call, user_id, u_data)
 
 
@@ -3744,7 +3676,7 @@ def tariffs_view(prefix="buy_plan_", changing=False):
         "> Soat fontlari: ✅\n\n"
         "━━━━━━━━━━━━━━━\n"
         "🛡 <b>APK qo'riqchi</b> — firibgarlardan himoya\n"
-        f"💰 {APK_PRICE:,} so'm / oy (Premium: {APK_PRICE_PREMIUM:,}) · 🎁 1 kun BEPUL sinov\n\n"
+        "🎁 Mutlaqo BEPUL — hamma uchun\n\n"
         "💵 Ko'rsatilgan narxlar 1 oy uchun!\n"
         "👇 Tariflardan birini tanlang:"
     )
