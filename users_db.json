@@ -104,7 +104,9 @@
         "apk_guard_active": true,
         "apk_mode": "delete",
         "tr_day": "2026-12-08",
-        "tr_n": 2
+        "tr_n": 2,
+        "dl_day": "2026-12-08",
+        "dl_n": 1
     },
     "6273017130": {
         "balance": 0,
