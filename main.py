@@ -4,7 +4,7 @@ import sys
 
 _REQ_FALLBACK = [
     "aiogram>=3.13,<4", "aiohttp>=3.9", "telethon>=1.36", "yt-dlp",
-    "qrcode[pil]", "Pillow", "python-docx",
+    "qrcode[pil]", "Pillow", "python-docx", "edge-tts", "reportlab",
 ]
 
 
@@ -170,8 +170,66 @@ async def current_first_name(user_id, u_data):
     return clean_first_name(u_data.get("biz_first_name"))
 
 
+WEBAPP_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp", "index.html")
+
+
+def webapp_url():
+    """Mini App manzili: WEBAPP_URL yoki Render'ning RENDER_EXTERNAL_URL (+ /app). Yo'q bo'lsa None."""
+    base = (os.environ.get("WEBAPP_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if not base.startswith("https://"):
+        return None
+    return base if base.endswith("/app") else base + "/app"
+
+
 class SimpleHandler(BaseHTTPRequestHandler):
+    def _api(self, fn, arg):
+        import asyncio as _aio
+        code, out = 200, {"ok": False}
+        try:
+            if MAIN_LOOP is None:
+                raise RuntimeError("bot hali ishga tushmagan")
+            out = _aio.run_coroutine_threadsafe(fn(arg), MAIN_LOOP).result(timeout=15)
+        except Exception as e:
+            print("API xatosi:", repr(e)[:200])
+            code, out = 500, {"ok": False, "error": "server"}
+        data = json.dumps(out, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        if self.path.split("?")[0] == "/api/score":
+            try:
+                n = min(int(self.headers.get("Content-Length", 0)), 4096)
+                body = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                body = {}
+            self._api(game_submit, body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_GET(self):
+        if self.path.split("?")[0] == "/api/top":
+            from urllib.parse import parse_qs, urlparse
+            self._api(game_top, (parse_qs(urlparse(self.path).query).get("d") or [""])[0])
+            return
+        if self.path.split("?")[0].rstrip("/") in ("/app", "/app/index.html"):
+            try:
+                with open(WEBAPP_FILE, "rb") as f:
+                    page = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(page)
+            except Exception:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"webapp/index.html topilmadi")
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"Bot is running successfully!")
@@ -181,7 +239,8 @@ class SimpleHandler(BaseHTTPRequestHandler):
 
 def run_web_server():
     port = int(os.environ.get("PORT", 10000))
-    server = HTTPServer(("0.0.0.0", port), SimpleHandler)
+    from http.server import ThreadingHTTPServer
+    server = ThreadingHTTPServer(("0.0.0.0", port), SimpleHandler)
     server.serve_forever()
 
 
@@ -1112,6 +1171,8 @@ class AdminBroadcast(StatesGroup):
     composing = State()
 
 
+_WA_URL = webapp_url()
+
 main_menu = ReplyKeyboardMarkup(
     keyboard=[
         [
@@ -1138,21 +1199,36 @@ main_menu = ReplyKeyboardMarkup(
             KeyboardButton(text="Chat nazorati 💬"),
         ],
         [
-            KeyboardButton(text="Qiziqarli bo'lim 🎁"),
+            KeyboardButton(text="Yuklash 📥"),
+            KeyboardButton(text="Musiqa topish 🎵"),
+        ],
+        [
+            KeyboardButton(text="Matn → Ovoz 🔊"),
+            KeyboardButton(text="Ovoz → Matn 🎙"),
+        ],
+        [
+            KeyboardButton(text="Brifing ☀️"),
+            KeyboardButton(text="APK qo'riqchi 🛡"),
+        ],
+        [
+            KeyboardButton(text="Rasm → Matn 📷"),
+        ],
+        [
+            KeyboardButton(text="Qiziqarli bo'lim 🎁", web_app=WebAppInfo(url=_WA_URL))
+            if _WA_URL else KeyboardButton(text="Qiziqarli bo'lim 🎁"),
         ],
     ],
     resize_keyboard=True,
 )
 
-fun_menu = ReplyKeyboardMarkup(
+# Mini App yoqilgan bo'lsa, «qiziqarli bo'lim» tugmalari ilova ichida; bot ichidagi xizmatlardan keyin asosiy menyuga qaytiladi.
+fun_menu = main_menu if _WA_URL else ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="Shaxmat ♟"), KeyboardButton(text="Shashka ⚪")],
-        [KeyboardButton(text="Firibgarni top 🎯"), KeyboardButton(text="Omad g'ildiragi 🎡")],
-        [KeyboardButton(text="Musiqa topish 🎵"), KeyboardButton(text="Yuklash 📥")],
-        [KeyboardButton(text="QR kod 🔳"), KeyboardButton(text="Tarjimon 🌐")],
-        [KeyboardButton(text="Referat/Esse ✍️"), KeyboardButton(text="Qog'ozga yozish 📝")],
-        [KeyboardButton(text="APK qo'riqchi 🛡"), KeyboardButton(text="Tekshirish 🔍")],
-        [KeyboardButton(text="Brifing ☀️"), KeyboardButton(text="Eslatma ⏰")],
+        [KeyboardButton(text="Omad g'ildiragi 🎡"), KeyboardButton(text="QR kod 🔳")],
+        [KeyboardButton(text="Tarjimon 🌐"), KeyboardButton(text="Referat/Esse ✍️")],
+        [KeyboardButton(text="Qog'ozga yozish 📝"), KeyboardButton(text="Tekshirish 🔍")],
+        [KeyboardButton(text="Eslatma ⏰")],
         [KeyboardButton(text="⬅️ Asosiy menyu")],
     ],
     resize_keyboard=True,
@@ -1604,6 +1680,20 @@ async def process_business_connection(business_connection: types.BusinessConnect
         )
     except Exception:
         pass
+
+
+@dp.message(F.web_app_data)
+async def webapp_tool(message: types.Message, state: FSMContext):
+    """Mini App'dagi tugma bosilganda (sendData) tegishli xizmatni botda ochadi."""
+    await state.clear()
+    key = (message.web_app_data.data or "").replace("tool:", "", 1)
+    if key == "apk":
+        await apk_guard_menu(message)
+        return
+    fn = {"apkg": apkg_menu_btn, "wheel": wheel_menu, "qr": qr_menu, "tr": tr_menu, "ai": ai_menu, "hw": hw_menu,
+          "check": apk_check_start, "brief": brief_menu, "rem": rem_menu}.get(key)
+    if fn:
+        await fn(message, state)
 
 
 @dp.business_connection()
@@ -2620,7 +2710,6 @@ def apk_guard_kb(u_data, owner_id):
                       callback_data="apkq_list", style="danger")])
     rows.append([ibtn(f"👥 Ishonchli odamlar ({len(u_data.get('apk_trusted') or {})})", callback_data="apktr_list"),
                  ibtn("📣 Ulashish", callback_data="apkshare")])
-    rows.append([ibtn("🎯 Firibgarni top — o'yin", callback_data="apkg_intro", style="primary")])
     bucket = apk_alerts.get(owner_id)
     if bucket:
         for seq, info in list(bucket.items())[-6:][::-1]:
@@ -3066,7 +3155,7 @@ async def apkg_next_cb(call: types.CallbackQuery):
 
 
 APKG_DAILY_XP = 7
-APKG_MIN_XP = 14
+APKG_MIN_XP = 10
 APKG_PRIZES = [("Premium", 15), ("Plus", 15), ("Standard", 15), ("Standard", 15), ("Standard", 15)]
 _apkg_final_done = set()
 
@@ -3103,7 +3192,7 @@ async def apkg_award(uid, v, place, plan, days, season):
         await bot.send_message(
             uid,
             f"🏆🎉 <b>TABRIKLAYMIZ!</b> 🎉🏆\n━━━━━━━━━━━━━━━\n"
-            f"«Firibgarni top» haftalik musobaqasida {medal} <b>{place}-o'rin</b> — <b>{v.get('apk_sxp', 0)} XP</b>!\n\n"
+            f"«Stack» o'yinining haftalik musobaqasida {medal} <b>{place}-o'rin</b> — <b>{v.get('g_best', 0)} ball</b>!\n\n"
             f"🎁 {gift}.\n\nKeyingi haftada ham qatnashing — yana yutib oling! 🚀",
             parse_mode="HTML")
     except Exception as e:
@@ -3111,13 +3200,13 @@ async def apkg_award(uid, v, place, plan, days, season):
 
 
 async def apkg_finalize():
-    """O'tgan hafta TOP-5 ga sovrinlarni topshiradi (qayta chaqirilsa ham ikki marta bermaydi)."""
+    """O'tgan hafta «Stack» TOP-5 ga sovrinlarni topshiradi (qayta chaqirilsa ham ikki marta bermaydi)."""
     prev = season_id(apk_now() - timedelta(days=7))
     if prev in _apkg_final_done:
         return
     rows = [(uid, v) for uid, v in list(db.items())
-            if isinstance(v, dict) and v.get("apk_season") == prev and v.get("apk_sxp", 0) >= APKG_MIN_XP]
-    rows.sort(key=lambda x: (-x[1].get("apk_sxp", 0), x[1].get("apk_sxp_t", 0)))
+            if isinstance(v, dict) and v.get("g_season") == prev and v.get("g_best", 0) >= APKG_MIN_XP]
+    rows.sort(key=lambda x: (-x[1].get("g_best", 0), x[1].get("g_t", 0)))
     for place, (uid, v) in enumerate(rows[:5], start=1):
         if v.get("apk_prize_season") == prev:
             continue
@@ -3127,6 +3216,70 @@ async def apkg_finalize():
         except Exception as e:
             print("Sovrin topshirishda xato:", e)
     _apkg_final_done.add(prev)
+
+
+MAIN_LOOP = None
+
+
+def _verify_init(init_data):
+    """Telegram Mini App initData imzosini tekshiradi. To'g'ri bo'lsa — foydalanuvchi (dict), aks holda None."""
+    from urllib.parse import parse_qsl
+    import hmac
+    try:
+        pairs = dict(parse_qsl(init_data or "", keep_blank_values=True))
+        h = pairs.pop("hash", "")
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        if not h or not hmac.compare_digest(hmac.new(secret, dcs.encode(), hashlib.sha256).hexdigest(), h):
+            return None
+        if time.time() - int(pairs.get("auth_date", 0)) > 86400:
+            return None
+        user = json.loads(pairs.get("user", "{}"))
+        return user if user.get("id") else None
+    except Exception:
+        return None
+
+
+def _game_board(uid=None):
+    sid = season_id()
+    rows = [(k, v) for k, v in db.items() if isinstance(v, dict) and v.get("g_season") == sid and v.get("g_best", 0) > 0]
+    rows.sort(key=lambda x: (-x[1].get("g_best", 0), x[1].get("g_t", 0)))
+    top = [{"name": v.get("g_name") or ("…" + str(k)[-4:]), "score": v["g_best"], "me": str(k) == str(uid)} for k, v in rows[:5]]
+    pos = next((i + 1 for i, (k, _) in enumerate(rows) if str(k) == str(uid)), None)
+    me = db.get(str(uid), {}) if uid else {}
+    return {"top": top, "rank": pos, "best": me.get("g_best", 0) if me.get("g_season") == sid else 0,
+            "left": season_left_text(), "min": APKG_MIN_XP}
+
+
+async def game_top(init_data):
+    user = _verify_init(init_data)
+    return {"ok": bool(user), **_game_board(user["id"] if user else None)}
+
+
+async def game_submit(body):
+    user = _verify_init(body.get("initData", ""))
+    if not user:
+        return {"ok": False, "error": "auth"}
+    try:
+        score, ms = int(body.get("score", 0)), int(body.get("ms", 0))
+    except Exception:
+        return {"ok": False, "error": "bad"}
+    if score < 0 or score > 300 or ms < score * 380:
+        return {"ok": False, "error": "rejected"}
+    u = get_user_data(user["id"])
+    now = time.time()
+    if now - u.get("g_last", 0) < 5:
+        return {"ok": False, "error": "fast"}
+    u["g_last"] = now
+    sid = season_id()
+    if u.get("g_season") != sid:
+        u["g_season"], u["g_best"] = sid, 0
+    u["g_name"] = (user.get("first_name") or "O'yinchi")[:14]
+    u["g_games"] = u.get("g_games", 0) + 1
+    if score > u.get("g_best", 0):
+        u["g_best"], u["g_t"] = score, now
+    save_db(db)
+    return {"ok": True, **_game_board(user["id"])}
 
 
 @dp.callback_query(F.data == "apkg_top")
@@ -4204,7 +4357,7 @@ async def bot_tag():
 
 HUB_TEXT = (
     "🎁 <b>QIZIQARLI BO'LIM</b> 🎁\n━━━━━━━━━━━━━━━\n"
-    "🎮 <b>O'yinlar:</b> Shaxmat ♟ · Shashka ⚪ · Firibgarni top 🎯 · Omad g'ildiragi 🎡\n"
+    "🎮 <b>O'yinlar:</b> Shaxmat ♟ · Shashka ⚪ · Stack 🧱 · Omad g'ildiragi 🎡\n"
     "🎵 <b>Musiqa va yuklash:</b> qo'shiq topish (nomi yoki ovozi bilan) · video/audio yuklash\n"
     "🧰 <b>Foydali:</b> QR kod 🔳 · Tarjimon 🌐 · Referat/Esse ✍️ · Qog'ozga yozish 📝 (printerga tayyor)\n"
     "🛡 <b>Xavfsizlik:</b> APK qo'riqchi · Tekshirish\n"
@@ -4640,10 +4793,10 @@ def _env(name, default=""):
 
 
 AI_KEY = _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY")
-AI_MODEL = _env("GEMINI_MODEL", "gemini-2.5-flash")
+AI_MODEL = _env("GEMINI_MODEL", "gemini-3.8-flash")
 AI_BASE_URL = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
 AI_PROXY = _env("GEMINI_PROXY") or None
-AI_FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+AI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash-lite")
 DL_FREE_PER_DAY, DL_PAID_PER_DAY = 5, 30
 AI_FREE_PER_DAY, AI_PAID_PER_DAY = 3, 15
 TR_PER_DAY = 40
@@ -4676,7 +4829,7 @@ async def admin_ai_test(message: types.Message, state: FSMContext):
         elif kind == "key":
             lines.append("💡 Kalitni aistudio.google.com dan qayta oling va GEMINI_API_KEY ga qo'ying.")
         elif kind == "model":
-            lines.append("💡 GEMINI_MODEL ni gemini-2.5-flash ga o'zgartiring.")
+            lines.append("💡 Render'dagi GEMINI_MODEL o'zgaruvchisini o'chiring yoki gemini-3.8-flash qiling.")
         elif kind == "quota":
             lines.append("💡 Bepul limit tugagan. Biroz kuting yoki Google AI Studio'da billing yoqing.")
     await message.answer("\n".join(lines))
@@ -4711,7 +4864,45 @@ def is_paid_user(u_data):
     return bool(get_active_paid_plan(u_data))
 
 
+def _ytdlp_cookiefile():
+    """Instagram/YouTube serverni bloklasa: YTDLP_COOKIES_B64 (base64) yoki YTDLP_COOKIES (Netscape matn) orqali kirish."""
+    raw_b64, raw = _env("YTDLP_COOKIES_B64"), os.environ.get("YTDLP_COOKIES", "")
+    try:
+        if raw_b64:
+            data = base64.b64decode(raw_b64)
+        elif raw.strip():
+            data = raw.replace("\\n", "\n").encode("utf-8")
+        else:
+            return None
+        with open("cookies.txt", "wb") as f:
+            f.write(data)
+        return "cookies.txt"
+    except Exception as e:
+        print("Cookie faylini yozib bo'lmadi:", e)
+        return None
+
+
+_dl_reported = [0.0]
+
+
 def _dl_sync(target, mode, outdir):
+    """Havola bo'lsa — to'g'ridan-to'g'ri. Qo'shiq nomi bo'lsa: YouTube (bir necha mijoz), bo'lmasa SoundCloud."""
+    if not target.startswith("ytsearch1:"):
+        return _dl_one(target, mode, outdir)
+    q = target.split(":", 1)[1]
+    tries = [("ytsearch1:" + q, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}}),
+             ("ytsearch1:" + q, None), ("scsearch1:" + q, None)]
+    first_err = None
+    for t, extra in tries:
+        try:
+            return _dl_one(t, mode, outdir, extra)
+        except Exception as e:
+            print(f"Qidiruv ({t[:2]}) xatosi:", str(e)[:200])
+            first_err = first_err or e
+    raise first_err
+
+
+def _dl_one(target, mode, outdir, extra=None):
     import yt_dlp
     from yt_dlp.utils import match_filter_func
     if mode == "v":
@@ -4723,6 +4914,11 @@ def _dl_sync(target, mode, outdir):
         "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 25, "retries": 2,
         "match_filter": match_filter_func("duration < 1500"),
     }
+    cf = _ytdlp_cookiefile()
+    if cf:
+        opts["cookiefile"] = cf
+    if extra:
+        opts.update(extra)
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(target, download=True)
         if info and info.get("entries"):
@@ -4769,8 +4965,16 @@ async def dl_send(chat_id, target, mode, status_msg=None):
     except Exception as e:
         msg = str(e).lower()
         print("Yuklashda xato:", str(e)[:300])
-        if "sign in" in msg or "not a bot" in msg or "login" in msg or "private" in msg or "cookies" in msg:
-            hint = "Sayt bu havolani yuklashga ruxsat bermadi (yopiq/himoyalangan yoki serverni bloklagan)."
+        if time.time() - _dl_reported[0] > 1200:
+            _dl_reported[0] = time.time()
+            try:
+                await bot.send_message(ADMIN_ID, f"⚠️ Yuklash xatosi\n{str(target)[:120]}\n\n{str(e)[:600]}\n\n"
+                                       "Instagram/YouTube serverni bloklagan bo'lsa, Render'ga YTDLP_COOKIES_B64 qo'shing.")
+            except Exception:
+                pass
+        if ("sign in" in msg or "not a bot" in msg or "login" in msg or "private" in msg or "cookies" in msg
+                or "empty media" in msg or "rate-limit" in msg or "rate limit" in msg or "403" in msg or "429" in msg):
+            hint = "Sayt bu havolani yuklashga ruxsat bermadi (yopiq/himoyalangan yoki serverni bloklagan). Admin xabardor qilindi."
         elif "duration" in msg or "does not pass filter" in msg:
             hint = "Video juda uzun (25 daqiqadan oshmasligi kerak)."
         elif "unsupported url" in msg:
@@ -5117,13 +5321,15 @@ def quota_refund(u_data, key):
         save_db(db)
 
 
-async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode):
+async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp=None):
     """Bitta model bilan so'rov. Muvaffaqiyatda matn qaytaradi, aks holda GeminiError."""
-    cfg = {"maxOutputTokens": max_tokens, "temperature": 0.2 if json_mode else 0.7}
+    cfg = {"maxOutputTokens": max_tokens, "temperature": temp if temp is not None else (0.2 if json_mode else 0.7)}
     if json_mode:
         cfg["responseMimeType"] = "application/json"
     if "2.5" in model and "pro" not in model:
         cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    elif "2.5" not in model:
+        cfg["maxOutputTokens"] = max_tokens + 2048
     payload = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": parts_in}],
@@ -5163,6 +5369,9 @@ async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode):
                 await asyncio.sleep(2.5)
                 continue
             raise GeminiError("overload", f"{status}: {msg}")
+        if status == 400 and "thinking" in low and "thinkingConfig" in cfg and attempt == 0:
+            cfg.pop("thinkingConfig", None)
+            continue
         raise GeminiError("other", f"{status}: {msg}")
     cands = data.get("candidates") or []
     if not cands:
@@ -5178,7 +5387,37 @@ async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode):
     raise GeminiError("empty", reason or "bo'sh javob")
 
 
-async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False):
+_models_cache = {"at": 0, "list": []}
+
+
+async def _discover_models(s):
+    """Google'dan hozir mavjud flash modellarni so'raydi (eskirgan modellar o'chib ketgani uchun). Xato bo'lsa — bo'sh ro'yxat."""
+    if time.time() - _models_cache["at"] < 6 * 3600 and _models_cache["list"]:
+        return _models_cache["list"]
+    try:
+        async with s.get(f"{AI_BASE_URL}/v1beta/models", params={"pageSize": 200},
+                         headers={"x-goog-api-key": AI_KEY}, proxy=AI_PROXY) as r:
+            if r.status != 200:
+                return []
+            data = json.loads(await r.text())
+    except Exception as e:
+        print("Modellar ro'yxatini olib bo'lmadi:", e)
+        return []
+    found = []
+    for m in data.get("models") or []:
+        name = str(m.get("name", "")).replace("models/", "")
+        mt = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-flash(-lite)?", name)
+        if mt and "generateContent" in (m.get("supportedGenerationMethods") or []):
+            found.append((-float(mt.group(1)), 1 if mt.group(2) else 0, name))
+    found.sort()
+    names = [n for _, _, n in found][:6]
+    if names:
+        _models_cache.update(at=time.time(), list=names)
+        print("Mavjud Gemini modellari:", names)
+    return names
+
+
+async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False, temp=None):
     """Gemini'dan javob oladi. Xatoda GeminiError (kind bilan) tashlaydi. Kvota/model xatosida keyingi modelga o'tadi."""
     if not AI_KEY:
         raise GeminiError("no_key")
@@ -5192,9 +5431,12 @@ async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False
     last = None
     timeout = aiohttp.ClientTimeout(total=120, connect=20)
     async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:
+        avail = await _discover_models(s)
+        if avail:
+            models = ([AI_MODEL] if AI_MODEL in avail else []) + [m for m in avail if m != AI_MODEL]
         for model in models:
             try:
-                return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode)
+                return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp)
             except GeminiError as e:
                 if e.kind in ("quota", "model", "empty", "overload"):
                     print(f"Gemini {model}: {e}")
@@ -5261,6 +5503,115 @@ def _docx_bytes(title, body):
     return buf.getvalue()
 
 
+ref_cache = {}
+
+
+def ref_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📝 Qog'ozga yozilgan", callback_data="refo:h"), InlineKeyboardButton(text="📄 PDF", callback_data="refo:p")],
+        [InlineKeyboardButton(text="📎 Word fayl", callback_data="refo:d")]])
+
+
+async def _ensure_pkg(mod, pip_name=None):
+    try:
+        __import__(mod)
+    except ImportError:
+        await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "pip", "install", "--no-cache-dir", pip_name or mod], check=True)
+        __import__(mod)
+
+
+async def ensure_text_font():
+    for cand in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf"):
+        if os.path.exists(cand):
+            return cand
+    p = os.path.join("fonts", "text.ttf")
+    if os.path.exists(p) and os.path.getsize(p) > 50000:
+        return p
+    os.makedirs("fonts", exist_ok=True)
+    for url in ("https://raw.githubusercontent.com/dejavu-fonts/dejavu-fonts/master/ttf/DejaVuSans.ttf",
+                "https://raw.githubusercontent.com/google/fonts/main/ofl/ptsans/PT_Sans-Web-Regular.ttf"):
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(url, timeout=aiohttp.ClientTimeout(total=40)) as r:
+                    if r.status == 200:
+                        data = await r.read()
+                        if len(data) > 50000:
+                            with open(p, "wb") as f:
+                                f.write(data)
+                            return p
+        except Exception as e:
+            print("Shrift yuklashda xato:", e)
+    return None
+
+
+def _pdf_bytes(title, body, font_path):
+    from xml.sax.saxutils import escape as xesc
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.platypus import Paragraph, SimpleDocTemplate
+    pdfmetrics.registerFont(TTFont("RefFont", font_path))
+    base = ParagraphStyle("b", fontName="RefFont", fontSize=12, leading=18, spaceAfter=8, alignment=4)
+    head = ParagraphStyle("h", parent=base, fontSize=17, leading=22, spaceAfter=14, alignment=0)
+    for a, b in (("ʻ", "'"), ("ʼ", "'"), ("’", "'"), ("‘", "'")):
+        title, body = title.replace(a, b), body.replace(a, b)
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=60, rightMargin=60, topMargin=60, bottomMargin=60, title=title)
+    story = [Paragraph(xesc(title), head)]
+    for para in body.split("\n\n"):
+        if para.strip():
+            story.append(Paragraph(xesc(para.strip()).replace("\n", "<br/>"), base))
+    doc.build(story)
+    return buf.getvalue()
+
+
+@dp.callback_query(F.data.startswith("refo:"))
+async def ref_out_cb(call: types.CallbackQuery):
+    kind = call.data.split(":", 1)[1]
+    item = ref_cache.get(call.from_user.id)
+    if not item:
+        await call.answer("Matn eskirdi — mavzuni qayta yozing.", show_alert=True)
+        return
+    await call.answer("⏳ Tayyorlanmoqda…")
+    chat, title, body, tag = call.message.chat.id, item["title"], item["body"], await bot_tag()
+    try:
+        if kind == "h":
+            o = hw_opts.get(call.from_user.id, {"paper": "lined", "ink": "blue"})
+            pages = await asyncio.to_thread(render_handwriting, body, await ensure_hand_font(), o["paper"], o["ink"])
+            media = []
+            for i, pg in enumerate(pages):
+                pv = pg.copy()
+                pv.thumbnail((1240, 1754))
+                bio = io.BytesIO()
+                pv.save(bio, format="JPEG", quality=88)
+                media.append(types.InputMediaPhoto(media=BufferedInputFile(bio.getvalue(), f"bet{i + 1}.jpg"),
+                                                   caption=f"📝 Qog'ozga yozilgan ({len(pages)} bet) · {tag}".strip() if i == 0 else None))
+            if len(media) == 1:
+                await bot.send_photo(chat, media[0].media, caption=media[0].caption)
+            else:
+                await bot.send_media_group(chat, media)
+            pdf = io.BytesIO()
+            pages[0].save(pdf, format="PDF", save_all=True, append_images=pages[1:], resolution=200.0)
+            await bot.send_document(chat, BufferedInputFile(pdf.getvalue(), "yozuv_A4.pdf"), caption="🖨 A4 PDF — chop etish uchun")
+        elif kind == "p":
+            await _ensure_pkg("reportlab")
+            fp = await ensure_text_font()
+            if not fp:
+                raise RuntimeError("shrift yo'q")
+            data = await asyncio.to_thread(_pdf_bytes, title, body + (f"\n\n— {tag} orqali yozildi" if tag else ""), fp)
+            await bot.send_document(chat, BufferedInputFile(data, "referat.pdf"), caption=f"📄 PDF · {tag}".strip())
+        else:
+            data = await asyncio.to_thread(_docx_bytes, title, body + (f"\n\n— {tag} orqali yozildi" if tag else ""))
+            if data:
+                await bot.send_document(chat, BufferedInputFile(data, "referat.docx"), caption=f"📎 Word fayl · {tag}".strip())
+            else:
+                await bot.send_document(chat, BufferedInputFile((title + "\n\n" + body).encode("utf-8"), "referat.txt"), caption="📎 Matn fayli")
+    except Exception as e:
+        print("Referat chiqarishda xato:", repr(e)[:300])
+        await bot.send_message(chat, "❌ Bu ko'rinishda tayyorlab bo'lmadi. Boshqa ko'rinishni tanlang yoki keyinroq urinib ko'ring.")
+
+
 @dp.message(AiState.topic)
 async def ai_write(message: types.Message, state: FSMContext):
     text = (message.text or "").strip()
@@ -5307,15 +5658,18 @@ async def ai_write(message: types.Message, state: FSMContext):
         await st.delete()
     except Exception:
         pass
-    if len(body) <= 3600:
-        await message.answer(esc(body) + f"\n\n✍️ <i>{tag} orqali yozildi</i>", parse_mode="HTML")
-    title = text[:60]
-    data = await asyncio.to_thread(_docx_bytes, title, body + footer)
-    if data:
-        await message.answer_document(BufferedInputFile(data, "matn.docx"), caption=f"📎 Word fayl · {tag}".strip())
-    else:
-        await message.answer_document(BufferedInputFile((title + "\n\n" + body + footer).encode("utf-8"), "matn.txt"),
-                                      caption=f"📎 Matn fayli · {tag}".strip())
+    ref_cache[message.from_user.id] = {"title": text[:60], "body": body}
+    parts, cur = [], ""
+    for para in body.split("\n\n"):
+        if len(cur) + len(para) + 2 > 3500 and cur:
+            parts.append(cur)
+            cur = ""
+        cur += (("\n\n" if cur else "") + para)
+    parts.append(cur)
+    for i, ch in enumerate(parts):
+        last = i == len(parts) - 1
+        await message.answer(esc(ch) + (f"\n\n✍️ <i>{tag} orqali yozildi</i>\n\n👇 Boshqa ko'rinishda ham olishingiz mumkin:" if last else ""),
+                             parse_mode="HTML", reply_markup=ref_kb() if last else None)
 
 
 TR_LANGS = {
@@ -5366,8 +5720,8 @@ async def translate_text(text, code):
         async with s.get(url, timeout=aiohttp.ClientTimeout(total=25)) as r:
             data = await r.json(content_type=None)
     out = ((data or {}).get("responseData") or {}).get("translatedText")
-    if not out:
-        raise RuntimeError("tarjima yo'q")
+    if not out or "MYMEMORY WARNING" in out.upper() or str((data or {}).get("responseStatus")) not in ("200", "None"):
+        raise RuntimeError("zaxira tarjimon limiti tugagan yoki javob bermadi")
     return out
 
 
@@ -5399,6 +5753,283 @@ async def tr_receive(message: types.Message, state: FSMContext):
         return
     tag = await bot_tag()
     await message.answer(f"{TR_LANGS[code][0]}\n\n{esc(out)}\n\n🌐 <i>{tag} orqali tarjima qilindi</i>", parse_mode="HTML")
+
+
+class SttState(StatesGroup):
+    waiting = State()
+
+
+class TtsState(StatesGroup):
+    text = State()
+
+
+STT_SYSTEM = ("You are a precise speech-to-text transcriber. Transcribe the audio EXACTLY as spoken, word for word, without translating, "
+              "summarizing or correcting grammar. Add punctuation and paragraph breaks. Output ONLY the transcript, no comments. "
+              "If there is no speech, output exactly: [nutq topilmadi]")
+STT_LANGS = {
+    "uz": ("🇺🇿 O'zbek", "The speech is in UZBEK (Latin script, plain apostrophe: o', g'). It may contain some Russian or English words — keep them as spoken. "
+                       "Do NOT confuse it with Turkish, Kazakh, Azerbaijani or Kyrgyz. Typical Uzbek letters/sounds: o', g', sh, ch, ng, q, x, h."),
+    "ru": ("🇷🇺 Rus", "The speech is in RUSSIAN. Write it in Cyrillic."),
+    "en": ("🇬🇧 Ingliz", "The speech is in ENGLISH."),
+    "auto": ("🌐 Avto", "Detect the spoken language and transcribe in that same language (Uzbek in Latin script)."),
+}
+STT_FREE_PER_DAY, STT_PAID_PER_DAY, TTS_FREE_PER_DAY, TTS_PAID_PER_DAY = 10, 40, 10, 40
+TTS_VOICES = {
+    "uf": ("🇺🇿 Madina (ayol)", "uz-UZ-MadinaNeural"), "um": ("🇺🇿 Sardor (erkak)", "uz-UZ-SardorNeural"),
+    "rf": ("🇷🇺 Svetlana", "ru-RU-SvetlanaNeural"), "rm": ("🇷🇺 Dmitriy", "ru-RU-DmitryNeural"),
+    "ef": ("🇬🇧 Aria", "en-US-AriaNeural"), "em": ("🇬🇧 Guy", "en-US-GuyNeural"),
+}
+
+
+def stt_lang_kb(sel):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=("✅ " if k == sel else "") + v[0], callback_data=f"sttl:{k}") for k, v in list(STT_LANGS.items())[i:i + 2]]
+        for i in range(0, len(STT_LANGS), 2)])
+
+
+@dp.message(F.text == "Ovoz → Matn 🎙")
+async def stt_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(SttState.waiting)
+    await state.update_data(lang="uz")
+    await message.answer(
+        "🎙 <b>OVOZ → MATN</b>\n━━━━━━━━━━━━━━━\nOvozli xabar, audio yoki dumaloq video yuboring — men uni <b>matnga</b> aylantiraman.\n\n"
+        "🎯 <b>Aniq chiqishi uchun nutq tilini tanlang</b> (hozir: O'zbek):\n\n"
+        f"📊 Kuniga: {STT_FREE_PER_DAY} ta (pullik tarifda {STT_PAID_PER_DAY} ta) · Hajm: 14 MB gacha",
+        reply_markup=stt_lang_kb("uz"), parse_mode="HTML")
+    await message.answer("👇 Endi ovozli xabar yuboring.", reply_markup=cancel_keyboard)
+
+
+@dp.callback_query(F.data.startswith("sttl:"))
+async def stt_lang_cb(call: types.CallbackQuery, state: FSMContext):
+    key = call.data.split(":", 1)[1]
+    if key not in STT_LANGS:
+        await call.answer()
+        return
+    await state.set_state(SttState.waiting)
+    await state.update_data(lang=key)
+    await call.answer(f"Til: {STT_LANGS[key][0]}")
+    try:
+        await call.message.edit_reply_markup(reply_markup=stt_lang_kb(key))
+    except Exception:
+        pass
+
+
+@dp.message(SttState.waiting)
+async def stt_receive(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text == "⬅️ Bekor qilish":
+        await state.clear()
+        await message.answer("🏠 Asosiy menyu", reply_markup=main_menu)
+        return
+    if is_menu_text(text):
+        await state.clear()
+        await message.answer("↩️ Yopildi. Kerakli tugmani yana bir marta bosing.", reply_markup=main_menu)
+        return
+    media = message.voice or message.audio or message.video_note or message.video
+    if not media:
+        await message.answer("🎤 Ovozli xabar, audio yoki video yuboring.")
+        return
+    if not AI_KEY:
+        await message.answer(AI_OFF_TEXT, parse_mode="HTML")
+        return
+    if (getattr(media, "file_size", 0) or 0) > 14 * 1024 * 1024:
+        await message.answer("⚠️ Fayl katta (14 MB gacha bo'lishi kerak).")
+        return
+    u_data = get_user_data(message.from_user.id)
+    ok, _ = day_quota(u_data, "stt", STT_PAID_PER_DAY if is_paid_user(u_data) else STT_FREE_PER_DAY)
+    if not ok:
+        await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
+        return
+    mime = gemini_mime(getattr(media, "mime_type", None) or ("audio/ogg" if message.voice else ("video/mp4" if (message.video_note or message.video) else "audio/mpeg")))
+    st = await message.answer("🎧 Tinglayapman…")
+    try:
+        buf = io.BytesIO()
+        await bot.download(media, destination=buf)
+        lang = (await state.get_data()).get("lang", "uz")
+        out = await ai_complete(STT_SYSTEM + " " + STT_LANGS.get(lang, STT_LANGS["uz"])[1], "Transcribe this audio.",
+                                max_tokens=6000, media=(buf.getvalue(), mime), temp=0.0)
+    except Exception as e:
+        print("Ovoz→matn xatosi:", e)
+        quota_refund(u_data, "stt")
+        await ai_report_admin(e)
+        try:
+            await st.edit_text(gemini_user_text(e) if isinstance(e, GeminiError) else "❌ Audioni yuklab olib bo'lmadi. Qayta urinib ko'ring.")
+        except Exception:
+            pass
+        return
+    tag = await bot_tag()
+    try:
+        await st.delete()
+    except Exception:
+        pass
+    if len(out) <= 3800:
+        await message.answer(f"📝 <b>Matn:</b>\n\n{esc(out)}\n\n🎙 <i>{tag} orqali matnga aylantirildi</i>", parse_mode="HTML")
+    else:
+        await message.answer_document(BufferedInputFile(out.encode("utf-8"), "matn.txt"), caption=f"📝 Matn tayyor · {tag}".strip())
+    await message.answer("Yana ovoz yuborishingiz mumkin yoki «⬅️ Bekor qilish» ni bosing.")
+
+
+def tts_voice_kb():
+    keys = list(TTS_VOICES)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=TTS_VOICES[k][0], callback_data=f"ttsv:{k}") for k in keys[i:i + 2]] for i in range(0, len(keys), 2)])
+
+
+@dp.message(F.text == "Matn → Ovoz 🔊")
+async def tts_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    await message.answer("🔊 <b>MATN → OVOZ</b>\n━━━━━━━━━━━━━━━\nQaysi ovozda o'qiyin? 👇\n\n"
+                         f"📊 Kuniga: {TTS_FREE_PER_DAY} ta (pullik tarifda {TTS_PAID_PER_DAY} ta) · 1500 belgigacha",
+                         reply_markup=tts_voice_kb(), parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("ttsv:"))
+async def tts_voice_cb(call: types.CallbackQuery, state: FSMContext):
+    key = call.data.split(":", 1)[1]
+    if key not in TTS_VOICES:
+        await call.answer()
+        return
+    await call.answer()
+    await state.set_state(TtsState.text)
+    await state.update_data(voice=key)
+    await call.message.answer(f"✅ Ovoz: <b>{TTS_VOICES[key][0]}</b>\n\nO'qiladigan matnni yuboring ✍️\nOvozni almashtirish uchun «Matn → Ovoz 🔊» ni qayta bosing.",
+                              reply_markup=cancel_keyboard, parse_mode="HTML")
+
+
+async def tts_synth(text, voice):
+    try:
+        import edge_tts
+    except ImportError:
+        await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "pip", "install", "--no-cache-dir", "edge-tts"], check=True)
+        import edge_tts
+    buf = bytearray()
+    async for ch in edge_tts.Communicate(text, voice).stream():
+        if ch.get("type") == "audio":
+            buf += ch["data"]
+    if not buf:
+        raise RuntimeError("bo'sh audio")
+    return bytes(buf)
+
+
+@dp.message(TtsState.text)
+async def tts_receive(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text == "⬅️ Bekor qilish":
+        await state.clear()
+        await message.answer("🏠 Asosiy menyu", reply_markup=main_menu)
+        return
+    if is_menu_text(text):
+        await state.clear()
+        await message.answer("↩️ Yopildi. Kerakli tugmani yana bir marta bosing.", reply_markup=main_menu)
+        return
+    if not text or len(text) > 1500:
+        await message.answer("✍️ 1 dan 1500 gacha belgidan iborat matn yuboring.")
+        return
+    u_data = get_user_data(message.from_user.id)
+    ok, _ = day_quota(u_data, "tts", TTS_PAID_PER_DAY if is_paid_user(u_data) else TTS_FREE_PER_DAY)
+    if not ok:
+        await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
+        return
+    key = (await state.get_data()).get("voice", "uf")
+    clean = re.sub(r"https?://\S+", " ", text)
+    for a in ("ʻ", "ʼ", "’", "‘", "`"):
+        clean = clean.replace(a, "'")
+    st = await message.answer("🔊 Ovozga aylantiryapman…")
+    try:
+        audio = await asyncio.wait_for(tts_synth(clean, TTS_VOICES[key][1]), timeout=90)
+    except Exception as e:
+        print("Matn→ovoz xatosi:", repr(e)[:300])
+        quota_refund(u_data, "tts")
+        try:
+            await st.edit_text("❌ Ovozga aylantirib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
+        except Exception:
+            pass
+        return
+    tag = await bot_tag()
+    try:
+        await st.delete()
+    except Exception:
+        pass
+    cap = f"🔊 {tag} orqali ovozga aylantirildi".strip()
+    try:
+        await message.answer_voice(BufferedInputFile(audio, "ovoz.mp3"), caption=cap)
+    except Exception:
+        await message.answer_audio(BufferedInputFile(audio, "ovoz.mp3"), caption=cap, title="Ovoz")
+
+
+class OcrState(StatesGroup):
+    waiting = State()
+
+
+OCR_SYSTEM = ("You are an OCR engine. Extract ALL text from the image exactly as written, in reading order, preserving line breaks. "
+              "Keep the original language and script (Uzbek Latin or Cyrillic, Russian, English). Do not translate, summarize or comment. "
+              "Keep table rows on separate lines with cells separated by ' | '. If there is no text, output exactly: [matn topilmadi]")
+
+
+@dp.message(F.text == "Rasm → Matn 📷")
+async def ocr_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(OcrState.waiting)
+    await message.answer("📷 <b>RASM → MATN</b>\n━━━━━━━━━━━━━━━\nKitob, hujjat, doska yoki skrinshot rasmini yuboring — undagi yozuvni <b>matn</b> qilib beraman "
+                         "(nusxa ko'chirish va tarjima qilish mumkin).\n💡 Rasm tiniq va yorug' bo'lsa, natija aniqroq.\n\n"
+                         "📊 Kuniga: 10 ta (pullik tarifda 40 ta)", reply_markup=cancel_keyboard, parse_mode="HTML")
+
+
+@dp.message(OcrState.waiting)
+async def ocr_receive(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text == "⬅️ Bekor qilish":
+        await state.clear()
+        await message.answer("🏠 Asosiy menyu", reply_markup=main_menu)
+        return
+    if is_menu_text(text):
+        await state.clear()
+        await message.answer("↩️ Yopildi. Kerakli tugmani yana bir marta bosing.", reply_markup=main_menu)
+        return
+    media, mime = None, "image/jpeg"
+    if message.photo:
+        media = message.photo[-1]
+    elif message.document and (message.document.mime_type or "").startswith("image/"):
+        media, mime = message.document, message.document.mime_type
+    if not media:
+        await message.answer("📷 Rasm yuboring (foto yoki rasm fayli).")
+        return
+    if not AI_KEY:
+        await message.answer(AI_OFF_TEXT, parse_mode="HTML")
+        return
+    if (getattr(media, "file_size", 0) or 0) > 12 * 1024 * 1024:
+        await message.answer("⚠️ Rasm katta (12 MB gacha).")
+        return
+    u_data = get_user_data(message.from_user.id)
+    ok, _ = day_quota(u_data, "ocr", 40 if is_paid_user(u_data) else 10)
+    if not ok:
+        await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
+        return
+    st = await message.answer("🔎 O'qiyapman…")
+    try:
+        buf = io.BytesIO()
+        await bot.download(media, destination=buf)
+        out = await ai_complete(OCR_SYSTEM, "Extract the text from this image.", max_tokens=6000, media=(buf.getvalue(), mime), temp=0.0)
+    except Exception as e:
+        print("OCR xatosi:", e)
+        quota_refund(u_data, "ocr")
+        await ai_report_admin(e)
+        try:
+            await st.edit_text(gemini_user_text(e) if isinstance(e, GeminiError) else "❌ Rasmni o'qib bo'lmadi. Qayta urinib ko'ring.")
+        except Exception:
+            pass
+        return
+    try:
+        await st.delete()
+    except Exception:
+        pass
+    tag = await bot_tag()
+    if len(out) <= 3800:
+        await message.answer(f"📝 <b>Matn:</b>\n\n{esc(out)}\n\n📷 <i>{tag} orqali o'qildi</i>", parse_mode="HTML")
+    else:
+        await message.answer_document(BufferedInputFile(out.encode("utf-8"), "matn.txt"), caption=f"📝 Matn tayyor · {tag}".strip())
+    await message.answer("Yana rasm yuborishingiz mumkin yoki «⬅️ Bekor qilish» ni bosing.")
 
 
 HW_FONT_URLS = [
@@ -5583,7 +6214,7 @@ WHEEL_TIPS = [
     "🕌 Namoz vaqtlari ertalabki Brifingda ham keladi — «Brifing ☀️» ni yoqing.",
     "🔳 Wi-Fi parolini QR kod qilib mehmonlarga ko'rsating — «QR kod 🔳».",
     "⏰ Muhim ishni unutmaslik uchun «Eslatma ⏰» dan foydalaning.",
-    "🎯 «Firibgarni top» o'yinida haftalik TOP-5 ga kirib, bepul tarif yuting!",
+    "🧱 «Stack» o'yinida haftalik TOP-5 ga kirib, bepul tarif yuting (Qiziqarli bo'lim)!",
 ]
 WHEEL_PRIZES = [
     (26, "🙂 Bugun g'ildirak jim turdi… ertaga omad kulib boqadi!", None),
@@ -8287,6 +8918,8 @@ async def resume_active_clocks():
 
 
 async def main():
+    global MAIN_LOOP
+    MAIN_LOOP = asyncio.get_running_loop()
     os.makedirs("sessions", exist_ok=True)
     print("ABDULLOHNING BOTI ISHGA TUSHDI")
     try:
