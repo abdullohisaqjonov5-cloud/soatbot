@@ -4606,8 +4606,8 @@ async def game_join(message, gid):
 
 
 AUDD_TOKEN = os.environ.get("AUDD_API_TOKEN", "").strip()
-AI_KEY = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-AI_MODEL = os.environ.get("AI_MODEL", "claude-sonnet-5-5").strip()
+AI_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+AI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
 DL_FREE_PER_DAY, DL_PAID_PER_DAY = 5, 30
 AI_FREE_PER_DAY, AI_PAID_PER_DAY = 3, 15
 TR_PER_DAY = 40
@@ -4931,18 +4931,36 @@ async def qr_receive(message: types.Message, state: FSMContext):
 async def ai_complete(system, user, max_tokens=2500):
     if not AI_KEY:
         raise RuntimeError("no_key")
-    payload = {"model": AI_MODEL, "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]}
-    headers = {"x-api-key": AI_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json"}
+    models = [AI_MODEL] + [m for m in ("gemini-2.0-flash", "gemini-1.5-flash") if m != AI_MODEL]
+    last = "model topilmadi"
     async with aiohttp.ClientSession() as s:
-        async with s.post("https://api.anthropic.com/v1/messages", json=payload, headers=headers,
-                          timeout=aiohttp.ClientTimeout(total=150)) as r:
-            data = await r.json(content_type=None)
-            if r.status != 200:
-                raise RuntimeError(f"api {r.status}: {str(data)[:200]}")
-    return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()
+        for model in models:
+            cfg = {"maxOutputTokens": max_tokens, "temperature": 0.7}
+            if "2.5" in model:
+                cfg["thinkingConfig"] = {"thinkingBudget": 0}
+            payload = {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": cfg,
+            }
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            async with s.post(url, json=payload, headers={"x-goog-api-key": AI_KEY, "content-type": "application/json"},
+                              timeout=aiohttp.ClientTimeout(total=150)) as r:
+                data = await r.json(content_type=None)
+                if r.status == 404:
+                    last = f"{model}: topilmadi"
+                    continue
+                if r.status != 200:
+                    raise RuntimeError(f"gemini {r.status}: {str(data)[:200]}")
+            parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if not text:
+                raise RuntimeError("bo'sh javob: " + str(data.get("promptFeedback") or data.get("candidates"))[:150])
+            return text
+    raise RuntimeError(last)
 
 
-AI_OFF_TEXT = "⚠️ Sun'iy intellekt xizmati hali ulanmagan. Admin <code>ANTHROPIC_API_KEY</code> ni Render sozlamalariga qo'shishi kerak."
+AI_OFF_TEXT = "⚠️ Sun'iy intellekt xizmati hali ulanmagan. Admin <code>GEMINI_API_KEY</code> ni Render sozlamalariga qo'shishi kerak."
 AI_KINDS = {
     "ref": ("📄 Referat", "a school/university referat (essay-report) with: Kirish, 3-4 titled sections, Xulosa"),
     "ese": ("📝 Esse", "a personal argumentative essay with a clear thesis, arguments and a conclusion"),
