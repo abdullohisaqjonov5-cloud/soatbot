@@ -1,4 +1,7 @@
+aiogram>=3.13,<4
+aiohttp>=3.9
+telethon>=1.36
 yt-dlp
-pillow
 qrcode[pil]
+Pillow
 python-docx
