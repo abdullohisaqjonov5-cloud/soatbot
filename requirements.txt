@@ -1,2 +1,4 @@
-aiogram==3.20.0
-telethon==1.38.1
+yt-dlp
+pillow
+qrcode[pil]
+python-docx
