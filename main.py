@@ -1,3 +1,33 @@
+import os
+import subprocess
+import sys
+
+_REQ_FALLBACK = [
+    "aiogram>=3.13,<4", "aiohttp>=3.9", "telethon>=1.36", "yt-dlp",
+    "qrcode[pil]", "Pillow", "python-docx",
+]
+
+
+def _ensure_deps():
+    """Render'da kutubxonalar o'rnatilmagan bo'lsa (ModuleNotFoundError), ularni o'zi o'rnatib, botni qayta ishga tushiradi."""
+    try:
+        import aiohttp  # noqa: F401
+        import aiogram  # noqa: F401
+        import telethon  # noqa: F401
+        return
+    except ImportError as e:
+        if os.environ.get("_DEPS_BOOTSTRAPPED"):
+            raise
+        print(f"Kutubxona topilmadi ({e}). O'rnatilmoqda...", flush=True)
+        req = os.path.join(os.path.dirname(os.path.abspath(__file__)), "requirements.txt")
+        args = ["-r", req] if os.path.exists(req) else _REQ_FALLBACK
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", *args])
+        os.environ["_DEPS_BOOTSTRAPPED"] = "1"
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+_ensure_deps()
+
 import asyncio
 import copy
 import time
@@ -4605,12 +4635,53 @@ async def game_join(message, gid):
     await match_push(m, notify_uid=m.p["w"])
 
 
-AUDD_TOKEN = os.environ.get("AUDD_API_TOKEN", "").strip()
-AI_KEY = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
-AI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+def _env(name, default=""):
+    return (os.environ.get(name) or default).strip().strip('"').strip("'")
+
+
+AI_KEY = _env("GEMINI_API_KEY") or _env("GOOGLE_API_KEY")
+AI_MODEL = _env("GEMINI_MODEL", "gemini-2.5-flash")
+AI_BASE_URL = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+AI_PROXY = _env("GEMINI_PROXY") or None
+AI_FALLBACK_MODELS = ("gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-flash-lite", "gemini-2.0-flash")
 DL_FREE_PER_DAY, DL_PAID_PER_DAY = 5, 30
 AI_FREE_PER_DAY, AI_PAID_PER_DAY = 3, 15
 TR_PER_DAY = 40
+
+
+@dp.message(F.text.startswith("/aitest"), F.from_user.id == ADMIN_ID)
+async def admin_ai_test(message: types.Message, state: FSMContext):
+    """Admin: Gemini serverdan ishlayaptimi (region, kalit, model) — tezkor tashxis."""
+    await state.clear()
+    host = re.sub(r"^https?://", "", AI_BASE_URL)
+    proxy = "bor" if (AI_PROXY or os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")) else "yo'q"
+    lines = ["🔎 Gemini tashxisi", f"🔑 Kalit: {'bor' if AI_KEY else 'YOQ'}",
+             f"🤖 Model: {AI_MODEL}", f"🌐 Manzil: {host}", f"🛡 Proksi: {proxy}"]
+    if not AI_KEY:
+        lines.append("❌ GEMINI_API_KEY Render sozlamalarida yo'q.")
+        await message.answer("\n".join(lines))
+        return
+    t0 = time.time()
+    try:
+        out = await ai_complete("Reply with one short word.", "Say OK", max_tokens=30)
+        lines.append(f"✅ Matn so'rovi ishlayapti ({time.time() - t0:.1f}s): {out[:40]}")
+        lines.append("🎤 Audioni sinash uchun «Musiqa topish 🎵» ga ovozli xabar yuboring.")
+    except Exception as e:
+        kind = getattr(e, "kind", "other")
+        lines.append(f"❌ Xato turi: {kind}")
+        lines.append(str(getattr(e, "detail", e))[:350])
+        if kind == "location":
+            lines.append("💡 Server joylashgan hudud qo'llab-quvvatlanmaydi. Render'da GEMINI_BASE_URL (relay) yoki GEMINI_PROXY qo'ying, "
+                         "yoki servisni boshqa hududda (Frankfurt/Oregon/Singapore) qayta yarating.")
+        elif kind == "key":
+            lines.append("💡 Kalitni aistudio.google.com dan qayta oling va GEMINI_API_KEY ga qo'ying.")
+        elif kind == "model":
+            lines.append("💡 GEMINI_MODEL ni gemini-2.5-flash ga o'zgartiring.")
+        elif kind == "quota":
+            lines.append("💡 Bepul limit tugagan. Biroz kuting yoki Google AI Studio'da billing yoqing.")
+    await message.answer("\n".join(lines))
+
+
 DL_URL_RE = re.compile(r"https?://\S+")
 dl_pending = {}
 dl_sem = asyncio.Semaphore(2)
@@ -4788,24 +4859,55 @@ async def music_menu(message: types.Message, state: FSMContext):
         "🎵 <b>MUSIQA TOPISH</b>\n━━━━━━━━━━━━━━━\n"
         "Quyidagilardan birini yuboring:\n"
         "✍️ qo'shiq yoki artist <b>nomi</b>\n"
-        "🎤 <b>ovozli xabar</b> — qo'shiqni ayting yoki xirgoyi qiling\n"
-        "🎧 audio / video — ichidagi musiqani aniqlayman\n\n"
+        "🎤 <b>ovozli xabar</b> — qo'shiqdan bir necha so'zni kuylang yoki ayting (10–20 soniya, so'zlar aniq bo'lsin)\n"
+        "🎧 audio / video — ichidagi qo'shiqni aniqlashga urinaman\n\n"
         "Topib, <b>yuklab beraman</b> 🎶",
         reply_markup=cancel_keyboard, parse_mode="HTML")
 
 
-async def music_recognize(file_bytes, filename="audio.ogg"):
-    """AudD orqali musiqani aniqlaydi. -> (artist, title) yoki None"""
-    form = aiohttp.FormData()
-    form.add_field("api_token", AUDD_TOKEN)
-    form.add_field("file", file_bytes, filename=filename, content_type="application/octet-stream")
-    async with aiohttp.ClientSession() as s:
-        async with s.post("https://api.audd.io/", data=form, timeout=aiohttp.ClientTimeout(total=60)) as r:
-            data = await r.json(content_type=None)
-    res = (data or {}).get("result")
-    if res and res.get("title"):
-        return res.get("artist") or "", res["title"]
-    return None
+MUSIC_SYSTEM = ("You identify songs from audio. The audio may be a song playing, or a person singing, humming or saying words of a song. "
+                "Reply with ONLY one JSON object: {\"artist\": \"\", \"title\": \"\", \"lyrics\": \"\", \"confidence\": 0}. "
+                "lyrics = the words you hear (max 150 characters, original language). confidence = 0-100 how sure you are about artist and title. "
+                "If you are not sure, leave artist and title empty and only fill lyrics. Never invent a song.")
+
+
+MUSIC_SYSTEM_NOLYRICS = ("You identify songs from audio. Reply with ONLY one JSON object: {\"artist\": \"\", \"title\": \"\", \"confidence\": 0}. "
+                         "Do NOT quote any lyrics. confidence = 0-100 how sure you are. If you are not sure, leave artist and title empty. Never invent a song.")
+
+
+async def identify_song(data, mime):
+    """Audio -> (artist, title, lyrics, confidence). Mualliflik filtri (RECITATION) bo'lsa, so'zlarsiz qayta so'raydi."""
+    try:
+        raw = await ai_complete(MUSIC_SYSTEM, "Identify the song in this audio.", max_tokens=1024,
+                                media=(data, mime), json_mode=True)
+    except GeminiError as e:
+        if e.kind not in ("blocked", "empty"):
+            raise
+        raw = await ai_complete(MUSIC_SYSTEM_NOLYRICS, "Identify the song in this audio. Do not quote lyrics.",
+                                max_tokens=512, media=(data, mime), json_mode=True)
+    return parse_song_json(raw)
+
+
+def parse_song_json(txt):
+    txt = re.sub(r"^```(?:json)?|```$", "", (txt or "").strip(), flags=re.M).strip()
+    try:
+        d = json.loads(txt)
+    except Exception:
+        m = re.search(r"\{.*\}", txt, re.S)
+        try:
+            d = json.loads(m.group(0)) if m else {}
+        except Exception:
+            d = {}
+    if not isinstance(d, dict):
+        d = {}
+
+    def f(k):
+        return re.sub(r"\s+", " ", str(d.get(k) or "")).strip()[:120]
+    try:
+        conf = int(float(d.get("confidence") or 0))
+    except Exception:
+        conf = 0
+    return f("artist"), f("title"), f("lyrics"), conf
 
 
 @dp.message(MusicState.waiting)
@@ -4822,37 +4924,60 @@ async def music_receive(message: types.Message, state: FSMContext):
     u_data = get_user_data(message.from_user.id)
     media = message.voice or message.audio or message.video_note or message.video
     if media:
-        if not AUDD_TOKEN:
-            await message.answer("⚠️ Ovozdan aniqlash hali ulanmagan (admin <code>AUDD_API_TOKEN</code> ni sozlashi kerak). "
-                                 "Hozircha qo'shiq <b>nomini</b> yozing.", parse_mode="HTML")
+        if not AI_KEY:
+            await message.answer(AI_OFF_TEXT, parse_mode="HTML")
             return
-        if (getattr(media, "file_size", 0) or 0) > 19 * 1024 * 1024:
-            await message.answer("⚠️ Fayl katta (20 MB gacha bo'lishi kerak).")
+        if (getattr(media, "file_size", 0) or 0) > 15 * 1024 * 1024:
+            await message.answer("⚠️ Fayl katta (15 MB gacha bo'lishi kerak). 10–20 soniyalik parcha yetarli.")
             return
         ok, _ = day_quota(u_data, "dl", DL_PAID_PER_DAY if is_paid_user(u_data) else DL_FREE_PER_DAY)
         if not ok:
             await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
             return
+        mime = gemini_mime(getattr(media, "mime_type", None) or ("audio/ogg" if message.voice else ("video/mp4" if (message.video_note or message.video) else "audio/mpeg")))
         st = await message.answer("🎧 Tinglayapman…")
+        artist = title = lyrics = ""
+        conf = 0
         try:
             buf = io.BytesIO()
             await bot.download(media, destination=buf)
-            found = await music_recognize(buf.getvalue())
+            artist, title, lyrics, conf = await identify_song(buf.getvalue(), mime)
+        except GeminiError as e:
+            print("Musiqa aniqlashda Gemini xatosi:", e)
+            if e.kind not in ("blocked", "empty"):
+                quota_refund(u_data, "dl")
+                await ai_report_admin(e)
+                try:
+                    await st.edit_text(gemini_user_text(e))
+                except Exception:
+                    pass
+                return
         except Exception as e:
             print("Musiqa aniqlashda xato:", e)
-            found = None
-        if not found:
+            quota_refund(u_data, "dl")
             try:
-                await st.edit_text("😕 Aniqlay olmadim. Aniqroq/uzunroq (10–15 soniya) yozib yuboring yoki qo'shiq nomini yozing.")
+                await st.edit_text("❌ Audioni yuklab olib yoki tahlil qilib bo'lmadi. Qayta urinib ko'ring.")
             except Exception:
                 pass
             return
-        artist, title = found
+        if title and conf >= 40:
+            query = f"{artist} {title}".strip()
+            shown = f"✅ Ehtimol: <b>{esc(artist + ' — ' if artist else '')}{esc(title)}</b>"
+        elif lyrics:
+            query = lyrics[:100]
+            shown = f"🎤 Eshitganim: <i>«{esc(lyrics[:100])}»</i>\n🔎 Shunga mos qo'shiqni qidiryapman (xato bo'lishi mumkin)."
+        else:
+            try:
+                await st.edit_text("😕 Aniqlay olmadim. Aniqroq (10–20 soniya, so'zlar tushunarli) yozib yuboring yoki qo'shiq nomini yozing.")
+            except Exception:
+                pass
+            return
+        await message.answer(shown, parse_mode="HTML")
         try:
-            await st.edit_text(f"✅ Topildi: <b>{esc(artist)} — {esc(title)}</b>\n⏳ Yuklanmoqda…", parse_mode="HTML")
+            await st.edit_text("⏳ Yuklanmoqda…")
         except Exception:
             pass
-        await dl_send(message.chat.id, f"ytsearch1:{artist} {title}", "a", st)
+        await dl_send(message.chat.id, f"ytsearch1:{query}", "a", st)
         return
     if not text:
         await message.answer("✍️ Qo'shiq nomini yozing yoki ovozli xabar yuboring.")
@@ -4928,36 +5053,155 @@ async def qr_receive(message: types.Message, state: FSMContext):
     await message.answer("Yana matn yuborishingiz mumkin yoki «⬅️ Bekor qilish» ni bosing.")
 
 
-async def ai_complete(system, user, max_tokens=2500):
+class GeminiError(Exception):
+    """kind: no_key | location | key | quota | overload | model | blocked | empty | network | other"""
+
+    def __init__(self, kind, detail=""):
+        super().__init__(f"{kind}: {detail}")
+        self.kind, self.detail = kind, detail
+
+
+_GEMINI_MIME_FIX = {
+    "audio/mp4": "audio/aac", "audio/x-m4a": "audio/aac", "audio/m4a": "audio/aac", "audio/x-aac": "audio/aac",
+    "audio/x-wav": "audio/wav", "audio/wave": "audio/wav", "audio/vnd.wave": "audio/wav",
+    "audio/x-flac": "audio/flac", "audio/opus": "audio/ogg", "audio/x-ogg": "audio/ogg",
+    "audio/vorbis": "audio/ogg", "application/ogg": "audio/ogg", "audio/x-mpeg": "audio/mp3",
+}
+
+
+def gemini_mime(mime):
+    mime = (mime or "").lower().split(";")[0].strip()
+    return _GEMINI_MIME_FIX.get(mime, mime or "audio/ogg")
+
+
+_GEMINI_USER_TEXT = {
+    "no_key": "⚠️ Sun'iy intellekt xizmati hali ulanmagan.",
+    "location": "🌍 Sun'iy intellekt xizmati hozir serverimiz joylashgan hududda ishlamayapti. Admin xabardor qilindi — keyinroq urinib ko'ring.",
+    "key": "🔑 Sun'iy intellekt kaliti yaroqsiz. Admin xabardor qilindi.",
+    "quota": "⏳ Sun'iy intellekt hozir band (limit). 1–2 daqiqadan keyin qayta urinib ko'ring.",
+    "overload": "⏳ Sun'iy intellekt serveri band. Birozdan keyin qayta urinib ko'ring.",
+    "model": "⚙️ Sun'iy intellekt modeli topilmadi. Admin xabardor qilindi.",
+    "blocked": "🚫 Buni qayta ishlay olmadim (mualliflik yoki xavfsizlik filtri). Boshqa parcha yuborib ko'ring.",
+    "empty": "😕 Sun'iy intellekt bo'sh javob qaytardi. Qayta urinib ko'ring.",
+    "network": "🌐 Sun'iy intellekt serveriga ulanib bo'lmadi. Birozdan keyin qayta urinib ko'ring.",
+    "other": "❌ Sun'iy intellekt xatosi. Birozdan keyin qayta urinib ko'ring.",
+}
+
+
+def gemini_user_text(e):
+    return _GEMINI_USER_TEXT.get(getattr(e, "kind", "other"), _GEMINI_USER_TEXT["other"])
+
+
+_ai_reported = {}
+
+
+async def ai_report_admin(e):
+    """Jiddiy Gemini xatosini (region, kalit, model, ulanish) adminga 1 soatda 1 marta yozadi."""
+    kind = getattr(e, "kind", "other")
+    if kind in ("quota", "overload", "blocked", "empty", "no_key"):
+        return
+    now = time.time()
+    if now - _ai_reported.get(kind, 0) < 3600:
+        return
+    _ai_reported[kind] = now
+    try:
+        await bot.send_message(ADMIN_ID, f"⚠️ Gemini xatosi [{kind}]\n{str(getattr(e, 'detail', e))[:300]}\n\nTekshirish: /aitest")
+    except Exception:
+        pass
+
+
+def quota_refund(u_data, key):
+    """Sun'iy intellekt xato bersa, foydalanuvchining kunlik limiti behuda sarflanmasin."""
+    if u_data.get(key + "_n", 0) > 0:
+        u_data[key + "_n"] -= 1
+        save_db(db)
+
+
+async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode):
+    """Bitta model bilan so'rov. Muvaffaqiyatda matn qaytaradi, aks holda GeminiError."""
+    cfg = {"maxOutputTokens": max_tokens, "temperature": 0.2 if json_mode else 0.7}
+    if json_mode:
+        cfg["responseMimeType"] = "application/json"
+    if "2.5" in model and "pro" not in model:
+        cfg["thinkingConfig"] = {"thinkingBudget": 0}
+    payload = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts_in}],
+        "generationConfig": cfg,
+    }
+    url = f"{AI_BASE_URL}/v1beta/models/{model}:generateContent"
+    headers = {"x-goog-api-key": AI_KEY, "content-type": "application/json"}
+    for attempt in range(2):
+        try:
+            async with s.post(url, json=payload, headers=headers, proxy=AI_PROXY) as r:
+                status = r.status
+                raw = await r.text()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            if attempt == 0:
+                await asyncio.sleep(1.5)
+                continue
+            raise GeminiError("network", f"{type(e).__name__}: {e}"[:250])
+        try:
+            data = json.loads(raw)
+        except Exception:
+            data = {"raw": raw[:300]}
+        if status == 200:
+            break
+        err = data.get("error") if isinstance(data, dict) else None
+        msg = str((err or {}).get("message") or data)[:300] if isinstance(err, dict) or err is None else str(err)[:300]
+        low = msg.lower()
+        if "location is not supported" in low or "not available in your country" in low or "unsupported location" in low:
+            raise GeminiError("location", msg)
+        if status in (401, 403) or ("api key" in low and ("not valid" in low or "expired" in low or "invalid" in low)):
+            raise GeminiError("key", f"{status}: {msg}")
+        if status == 404:
+            raise GeminiError("model", f"{model}: {msg}")
+        if status == 429:
+            raise GeminiError("quota", f"{model}: {msg}")
+        if status in (500, 502, 503, 504):
+            if attempt == 0:
+                await asyncio.sleep(2.5)
+                continue
+            raise GeminiError("overload", f"{status}: {msg}")
+        raise GeminiError("other", f"{status}: {msg}")
+    cands = data.get("candidates") or []
+    if not cands:
+        raise GeminiError("blocked", f"promptFeedback={data.get('promptFeedback')}"[:250])
+    cand = cands[0]
+    parts = (cand.get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+    if text:
+        return text
+    reason = str(cand.get("finishReason") or "")
+    if reason in ("RECITATION", "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+        raise GeminiError("blocked", reason)
+    raise GeminiError("empty", reason or "bo'sh javob")
+
+
+async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False):
+    """Gemini'dan javob oladi. Xatoda GeminiError (kind bilan) tashlaydi. Kvota/model xatosida keyingi modelga o'tadi."""
     if not AI_KEY:
-        raise RuntimeError("no_key")
-    models = [AI_MODEL] + [m for m in ("gemini-2.0-flash", "gemini-1.5-flash") if m != AI_MODEL]
-    last = "model topilmadi"
-    async with aiohttp.ClientSession() as s:
+        raise GeminiError("no_key")
+    models = []
+    for m in (AI_MODEL,) + AI_FALLBACK_MODELS:
+        if m and m not in models:
+            models.append(m)
+    parts_in = [{"text": user}]
+    if media:
+        parts_in.insert(0, {"inline_data": {"mime_type": gemini_mime(media[1]), "data": base64.b64encode(media[0]).decode()}})
+    last = None
+    timeout = aiohttp.ClientTimeout(total=120, connect=20)
+    async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:
         for model in models:
-            cfg = {"maxOutputTokens": max_tokens, "temperature": 0.7}
-            if "2.5" in model:
-                cfg["thinkingConfig"] = {"thinkingBudget": 0}
-            payload = {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
-                "generationConfig": cfg,
-            }
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            async with s.post(url, json=payload, headers={"x-goog-api-key": AI_KEY, "content-type": "application/json"},
-                              timeout=aiohttp.ClientTimeout(total=150)) as r:
-                data = await r.json(content_type=None)
-                if r.status == 404:
-                    last = f"{model}: topilmadi"
+            try:
+                return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode)
+            except GeminiError as e:
+                if e.kind in ("quota", "model", "empty", "overload"):
+                    print(f"Gemini {model}: {e}")
+                    last = e
                     continue
-                if r.status != 200:
-                    raise RuntimeError(f"gemini {r.status}: {str(data)[:200]}")
-            parts = (((data.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
-            text = "".join(p.get("text", "") for p in parts).strip()
-            if not text:
-                raise RuntimeError("bo'sh javob: " + str(data.get("promptFeedback") or data.get("candidates"))[:150])
-            return text
-    raise RuntimeError(last)
+                raise
+    raise last or GeminiError("other", "model topilmadi")
 
 
 AI_OFF_TEXT = "⚠️ Sun'iy intellekt xizmati hali ulanmagan. Admin <code>GEMINI_API_KEY</code> ni Render sozlamalariga qo'shishi kerak."
@@ -5053,7 +5297,9 @@ async def ai_write(message: types.Message, state: FSMContext):
         body = await ai_complete(system, user, max_tokens=min(4000, int(words * 3.2) + 300))
     except Exception as e:
         print("AI xatosi:", e)
-        await st.edit_text("❌ Hozir yozib bo'lmadi. Birozdan keyin qayta urinib ko'ring.")
+        quota_refund(u_data, "ai")
+        await ai_report_admin(e)
+        await st.edit_text(gemini_user_text(e))
         return
     tag = await bot_tag()
     footer = f"\n\n— {tag} orqali yozildi" if tag else ""
@@ -5107,10 +5353,14 @@ async def tr_lang_cb(call: types.CallbackQuery, state: FSMContext):
 
 async def translate_text(text, code):
     if AI_KEY:
-        return await ai_complete(
-            "You are a professional translator. Translate the user's text into the requested language. "
-            "Detect the source language automatically. Output ONLY the translation, nothing else.",
-            f"Target language: {TR_LANGS[code][1]}\n\nText:\n{text}", max_tokens=2000)
+        try:
+            return await ai_complete(
+                "You are a professional translator. Translate the user's text into the requested language. "
+                "Detect the source language automatically. Output ONLY the translation, nothing else.",
+                f"Target language: {TR_LANGS[code][1]}\n\nText:\n{text}", max_tokens=2000)
+        except GeminiError as e:
+            print("Gemini tarjima xatosi, MyMemory'ga o'tilmoqda:", e)
+            await ai_report_admin(e)
     url = "https://api.mymemory.translated.net/get?q=" + quote(text[:480]) + f"&langpair=Autodetect|{code}"
     async with aiohttp.ClientSession() as s:
         async with s.get(url, timeout=aiohttp.ClientTimeout(total=25)) as r:
@@ -8053,6 +8303,7 @@ async def main():
             [
                 BotCommand(command="start", description="🏠 Botni ishga tushirish"),
                 BotCommand(command="xabar", description="📢 Hammaga xabar yuborish"),
+                BotCommand(command="aitest", description="🔎 Gemini tashxisi"),
             ],
             scope=BotCommandScopeChat(chat_id=ADMIN_ID),
         )
