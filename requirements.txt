@@ -5,3 +5,5 @@ yt-dlp
 qrcode[pil]
 Pillow
 python-docx
+edge-tts
+reportlab
