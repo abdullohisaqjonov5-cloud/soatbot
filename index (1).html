@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Qiziqarli bo'lim</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#17212b;--fg:#fff;--card:#232e3c;--acc:#5eb5f7;--lt:#eeeed2;--dk:#769656}
+@media(prefers-color-scheme:light){:root{--bg:#f2f3f5;--fg:#111;--card:#fff}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;padding:8px;padding-top:max(8px,env(safe-area-inset-top));padding-bottom:max(8px,env(safe-area-inset-bottom))}
+.tabs{display:flex;gap:6px;margin-bottom:8px}.tabs button{flex:1;padding:10px 4px;border:0;border-radius:10px;background:var(--card);color:var(--fg);font-size:14px}
+.tabs .on{background:var(--acc);color:#fff;font-weight:600}
+#st{text-align:center;min-height:22px;margin:6px 0;font-weight:600}
+#bd{display:grid;grid-template-columns:repeat(8,1fr);width:min(100%,520px);aspect-ratio:1;margin:0 auto;border-radius:6px;overflow:hidden;user-select:none}
+.sq{position:relative;display:flex;align-items:center;justify-content:center;font-size:min(9vw,46px);line-height:1}
+.l{background:var(--lt)}.d{background:var(--dk)}.sel,.last{box-shadow:inset 0 0 0 100px rgba(255,255,0,.42)}
+.sq img{width:94%;height:94%;pointer-events:none;-webkit-user-drag:none}
+.co{position:absolute;font:700 10px system-ui;font-style:normal;line-height:1}.l .co{color:#769656}.d .co{color:#eeeed2}
+.co.r{top:3px;left:3px}.co.f{bottom:3px;right:3px}
+.mv::after{content:"";width:28%;height:28%;border-radius:50%;background:rgba(0,120,0,.55);position:absolute}
+.cp::after{width:86%;height:86%;background:none;border:4px solid rgba(220,0,0,.7)}
+.pw{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 3px #000}.pb{color:#111;text-shadow:0 0 1px #fff}
+.dc{width:76%;height:76%;border-radius:50%;box-shadow:0 2px 3px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:.55em;color:#d4a000}
+.dw{background:radial-gradient(#fff,#cfcfcf);border:2px solid #999}.db{background:radial-gradient(#555,#111);border:2px solid #000}
+.row{display:flex;gap:6px;justify-content:center;margin:8px 0;flex-wrap:wrap}.row select,.row button{padding:9px 12px;border-radius:10px;border:0;background:var(--card);color:var(--fg);font-size:14px}
+.row .go{background:var(--acc);color:#fff}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.grid button{padding:16px 6px;border:0;border-radius:12px;background:var(--card);color:var(--fg);font-size:15px}
+.note{opacity:.7;font-size:13px;text-align:center;margin:8px 0}
+#cv{display:block;margin:0 auto;border-radius:12px;touch-action:none}
+#lb{max-width:440px;margin:10px auto;background:var(--card);border-radius:12px;padding:10px 12px;font-size:14px}
+#lb h4{margin:0 0 6px;font-size:15px}#lb .it{display:flex;justify-content:space-between;padding:4px 0}#lb .me{color:var(--acc);font-weight:700}
+#lb small{display:block;opacity:.7;margin-top:6px;line-height:1.35}
+</style></head><body>
+<div class="tabs"><button id="t0" class="on">♟ Shaxmat</button><button id="t1">⚪ Shashka</button><button id="t2">🧱 Stack</button><button id="t3">🎁 Boshqa</button></div>
+<div id="game"><div id="st"></div><div id="bd"></div>
+<div class="row"><select id="lv"><option value="1">1 · Boshlovchi</option><option value="2">2 · Havaskor</option><option value="3" selected>3 · Kuchli</option><option value="4">4 · Usta</option></select>
+<select id="sd"><option value="w">⚪ Oq</option><option value="b">⚫ Qora</option></select><button class="go" id="nw">Yangi o'yin</button></div></div>
+<div id="stk" style="display:none"><canvas id="cv"></canvas><div id="lb">Yuklanmoqda…</div></div>
+<div id="tools" style="display:none"><div class="grid">
+<button data-t="wheel">🎡 Omad g'ildiragi</button><button data-t="qr">🔳 QR kod</button>
+<button data-t="tr">🌐 Tarjimon</button><button data-t="ai">✍️ Referat/Esse</button>
+<button data-t="hw">📝 Qog'ozga yozish</button><button data-t="check">🔍 Tekshirish</button>
+<button data-t="rem">⏰ Eslatma</button></div>
+<p class="note">Tugmani bossangiz, ilova yopiladi va xizmat botda ochiladi.</p></div>
+<script>
+const tg=window.Telegram&&Telegram.WebApp;if(tg){tg.ready();tg.expand();}
+const $=s=>document.querySelector(s),bd=$('#bd'),st=$('#st');
+let mode=0,G,me='w',lvl=3,sel=-1,last=[],over=false,busy=false;
+const GL={K:'♚',Q:'♛',R:'♜',B:'♝',N:'♞',P:'♟'};
+/* ---------- SHAXMAT ---------- */
+const V={p:100,n:320,b:330,r:500,q:900,k:0},MATE=1e5;
+const N8=[[1,2],[2,1],[2,-1],[1,-2],[-1,-2],[-2,-1],[-2,1],[-1,2]],K8=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]],D4=[[1,1],[1,-1],[-1,1],[-1,-1]],O4=[[1,0],[-1,0],[0,1],[0,-1]];
+const up=p=>p!=='.'&&p<'a',ok=(f,r)=>f>=0&&f<8&&r>=0&&r<8;
+function cNew(){const b=Array(64).fill('.'),B='RNBQKBNR';for(let f=0;f<8;f++){b[f]=B[f];b[8+f]='P';b[48+f]='p';b[56+f]=B[f].toLowerCase();}return{b,w:true,c:'KQkq',ep:-1,k:[4,60],half:0};}
+function att(b,sq,byW){const f=sq&7,r=sq>>3,P=byW?'P':'p',pr=byW?r-1:r+1;
+ if(pr>=0&&pr<8){if(f>0&&b[pr*8+f-1]===P)return true;if(f<7&&b[pr*8+f+1]===P)return true;}
+ const T=byW?'NKBRQ':'nkbrq';
+ for(const[d,e]of N8)if(ok(f+d,r+e)&&b[(r+e)*8+f+d]===T[0])return true;
+ for(const[d,e]of K8)if(ok(f+d,r+e)&&b[(r+e)*8+f+d]===T[1])return true;
+ for(const[ds,a,c]of[[D4,T[2],T[4]],[O4,T[3],T[4]]])for(const[d,e]of ds){let x=f+d,y=r+e;while(ok(x,y)){const p=b[y*8+x];if(p!=='.'){if(p===a||p===c)return true;break;}x+=d;y+=e;}}
+ return false;}
+function pseudo(g){const b=g.b,w=g.w,m=[];
+ for(let sq=0;sq<64;sq++){const p=b[sq];if(p==='.'||up(p)!==w)continue;const f=sq&7,r=sq>>3,pl=p.toLowerCase();
+  if(pl==='p'){const d=w?1:-1,st=w?1:6,la=w?7:0,rr=r+d;if(rr<0||rr>7)continue;let to=rr*8+f;
+   if(b[to]==='.'){if(rr===la)for(const q of'qrbn')m.push([sq,to,q]);else{m.push([sq,to,'']);if(r===st&&b[to+8*d]==='.')m.push([sq,to+8*d,'']);}}
+   for(const df of[-1,1]){const ff=f+df;if(ff<0||ff>7)continue;to=rr*8+ff;const t=b[to];
+    if(t!=='.'&&up(t)!==w){if(rr===la)for(const q of'qrbn')m.push([sq,to,q]);else m.push([sq,to,'']);}else if(t==='.'&&to===g.ep)m.push([sq,to,'']);}}
+  else if(pl==='n'||pl==='k'){for(const[d,e]of pl==='n'?N8:K8)if(ok(f+d,r+e)){const t=b[(r+e)*8+f+d];if(t==='.'||up(t)!==w)m.push([sq,(r+e)*8+f+d,'']);}
+   if(pl==='k'){const o=w?0:56,K=w?'K':'k',Q=w?'Q':'q',R=w?'R':'r';
+    if(sq===o+4&&!att(b,o+4,!w)){
+     if(g.c.includes(K)&&b[o+5]==='.'&&b[o+6]==='.'&&b[o+7]===R&&!att(b,o+5,!w))m.push([sq,o+6,'']);
+     if(g.c.includes(Q)&&b[o+3]==='.'&&b[o+2]==='.'&&b[o+1]==='.'&&b[o]===R&&!att(b,o+3,!w))m.push([sq,o+2,'']);}}}
+  else{for(const[d,e]of pl==='b'?D4:pl==='r'?O4:K8){let x=f+d,y=r+e;while(ok(x,y)){const t=b[y*8+x];if(t==='.')m.push([sq,y*8+x,'']);else{if(up(t)!==w)m.push([sq,y*8+x,'']);break;}x+=d;y+=e;}}}}
+ return m;}
+function mk(g,[fr,to,pr]){const b=g.b.slice(),p=b[fr],w=g.w;let cap=b[to],ep=-1,c=g.c,k=g.k.slice();
+ b[to]=p;b[fr]='.';
+ if(p==='P'||p==='p'){if(to===g.ep&&cap==='.'&&(fr&7)!==(to&7)){b[w?to-8:to+8]='.';cap='x';}if(pr)b[to]=w?pr.toUpperCase():pr;if(Math.abs(to-fr)===16)ep=(fr+to)>>1;}
+ if(p==='K'||p==='k'){k[w?0:1]=to;if(Math.abs(to-fr)===2){if(to>fr){b[to-1]=b[to+1];b[to+1]='.';}else{b[to+1]=b[to-2];b[to-2]='.';}}c=c.replace(w?/[KQ]/g:/[kq]/g,'');}
+ for(const[s,r]of[[0,'Q'],[7,'K'],[56,'q'],[63,'k']])if(fr===s||to===s)c=c.replace(r,'');
+ return{b,w:!w,c,ep,k,half:(p==='P'||p==='p'||cap!=='.')?0:g.half+1};}
+const inChk=g=>att(g.b,g.k[g.w?0:1],!g.w);
+function legal(g){const w=g.w;return pseudo(g).filter(m=>{const g2=mk(g,m);return!att(g2.b,g2.k[w?0:1],!w);});}
+function ev(g){let s=0,mat=0;for(const p of g.b)if(p!=='.'&&p!=='P'&&p!=='p')mat+=V[p.toLowerCase()];
+ for(let i=0;i<64;i++){const p=g.b[i];if(p==='.')continue;const pl=p.toLowerCase(),f=i&7,r=i>>3,u=up(p),rr=u?r:7-r,cen=Math.min(f,7-f)+Math.min(r,7-r);let bo;
+  if(pl==='p')bo=rr*8+((f>=2&&f<=5)?cen*3:0);else if(pl==='n'||pl==='b')bo=cen*6;else if(pl==='r')bo=rr===6?12:0;else if(pl==='q')bo=cen*2;
+  else bo=mat<1500?cen*8:((rr===0&&(f===1||f===2||f===6))?20:0)-cen*3;
+  const v=V[pl]+bo;s+=u?v:-v;}return g.w?s:-s;}
+function ord(g,m){const b=g.b;const k=x=>{const t=b[x[1]];let s=0;if(t!=='.')s=1000+10*V[t.toLowerCase()]-V[b[x[0]].toLowerCase()]/10;if(x[2])s+=800;return-s;};return m.sort((a,c)=>k(a)-k(c));}
+let nodes=0,dl=0,stop=false;
+function qs(g,a,b,qd){const s=ev(g);if(s>=b)return s;if(qd>=6)return s;if(s>a)a=s;const w=g.w;
+ for(const m of ord(g,pseudo(g).filter(m=>g.b[m[1]]!=='.'||m[2]))){const g2=mk(g,m);if(att(g2.b,g2.k[w?0:1],!w))continue;const v=-qs(g2,-b,-a,qd+1);if(v>=b)return v;if(v>a)a=v;}return a;}
+function nega(g,d,a,b,ply){if((++nodes&255)===0&&Date.now()>dl)stop=true;if(stop)return 0;if(d<=0)return qs(g,a,b,0);
+ let best=-1e9,n=0;const w=g.w;
+ for(const m of ord(g,pseudo(g))){const g2=mk(g,m);if(att(g2.b,g2.k[w?0:1],!w))continue;n++;const v=-nega(g2,d-1,-b,-a,ply+1);if(stop)return 0;if(v>best)best=v;if(v>a)a=v;if(a>=b)break;}
+ if(!n)return inChk(g)?-(MATE-ply):0;return best;}
+function cBot(g,lv){const L=legal(g);if(!L.length)return null;if(L.length===1)return L[0];
+ if(lv<=1){const c=L.filter(m=>g.b[m[1]]!=='.'),pool=(c.length&&Math.random()<.5)?c:L;return pool[Math.random()*pool.length|0];}
+ const cfg={2:[2,400],3:[3,1500],4:[5,3000]}[lv],md=cfg[0];dl=Date.now()+cfg[1];stop=false;nodes=0;ord(g,L);let best=L[0];
+ for(let d=1;d<=md;d++){let cur=null,al=-1e9;for(const m of L){const v=-nega(mk(g,m),d-1,-1e9,-al,1);if(stop)break;if(!cur||v>cur[1])cur=[m,v];if(v>al)al=v;}
+  if(stop&&d>1)break;if(cur){best=cur[0];L.splice(L.indexOf(best),1);L.unshift(best);if(cur[1]>MATE-50)break;}}
+ return best;}
+function cResult(g){const L=legal(g);if(!L.length)return inChk(g)?'mate':'stale';if(g.half>=100)return'50';
+ const mi=g.b.filter(p=>!'.Kk'.includes(p));if(!mi.length||(mi.length===1&&'nb'.includes(mi[0].toLowerCase())))return'mat';return null;}
+/* ---------- SHASHKA ---------- */
+function dNew(){const b=Array(64).fill('.');for(let r=0;r<8;r++)for(let f=0;f<8;f++)if((r+f)%2===0){if(r<3)b[r*8+f]='w';if(r>4)b[r*8+f]='b';}return{b,w:true,chain:null,quiet:0};}
+function dcaps(b,pos,caps){const p=b[pos],white=p==='w'||p==='W',king=p<'a',en=white?'bB':'wW',r=pos>>3,f=pos&7,out=[];
+ for(const[dr,df]of D4){if(king){let rr=r+dr,ff=f+df;while(ok(ff,rr)&&b[rr*8+ff]==='.'){rr+=dr;ff+=df;}if(!ok(ff,rr))continue;const q=rr*8+ff;
+   if(en.includes(b[q])&&!caps.has(q)){let lr=rr+dr,lf=ff+df;while(ok(lf,lr)&&b[lr*8+lf]==='.'){out.push([pos,lr*8+lf,q]);lr+=dr;lf+=df;}}}
+  else{const rr=r+dr,ff=f+df,lr=r+2*dr,lf=f+2*df;if(ok(lf,lr)){const q=rr*8+ff;if(en.includes(b[q])&&!caps.has(q)&&b[lr*8+lf]==='.')out.push([pos,lr*8+lf,q]);}}}
+ return out;}
+function dquiet(b,pos){const p=b[pos],r=pos>>3,f=pos&7,out=[];
+ if(p<'a'){for(const[dr,df]of D4){let rr=r+dr,ff=f+df;while(ok(ff,rr)&&b[rr*8+ff]==='.'){out.push([pos,rr*8+ff,-1]);rr+=dr;ff+=df;}}}
+ else{const dr=p==='w'?1:-1;for(const df of[-1,1])if(ok(f+df,r+dr)&&b[(r+dr)*8+f+df]==='.')out.push([pos,(r+dr)*8+f+df,-1]);}
+ return out;}
+function dsteps(g){const b=g.b,side=g.w?'wW':'bB';if(g.chain)return dcaps(b,g.chain.pos,g.chain.caps);
+ let c=[];for(let i=0;i<64;i++)if(side.includes(b[i]))c=c.concat(dcaps(b,i,new Set()));if(c.length)return c;
+ for(let i=0;i<64;i++)if(side.includes(b[i]))c=c.concat(dquiet(b,i));return c;}
+function dstep(g,[fr,to,cap]){const b=g.b.slice();let p=b[fr],w=g.w,quiet=g.quiet;b[fr]='.';b[to]=p;
+ if(cap>=0){const caps=new Set(g.chain?g.chain.caps:[]);caps.add(cap);if(p==='w'&&to>>3===7)p=b[to]='W';else if(p==='b'&&to>>3===0)p=b[to]='B';
+  if(dcaps(b,to,caps).length)return{b,w,chain:{pos:to,caps},quiet};for(const c of caps)b[c]='.';quiet=0;}
+ else{if(p==='w'&&to>>3===7)b[to]='W';else if(p==='b'&&to>>3===0)b[to]='B';quiet=(p==='w'||p==='b')?0:quiet+1;}
+ return{b,w:!w,chain:null,quiet};}
+function dseq(g){const res=[];const go=(gm,seq)=>{if(!gm.chain){res.push([seq,gm]);return;}for(const s of dsteps(gm))go(dstep(gm,s),seq.concat([s]));};
+ for(const s of dsteps(g))go(dstep(g,s),[s]);return res;}
+function dev(g){let s=0;for(let i=0;i<64;i++){const p=g.b[i];if(p==='.')continue;const r=i>>3,f=i&7;let v;
+ if(p==='w'||p==='b'){const rr=p==='w'?r:7-r;v=100+rr*5+((f>=2&&f<=5)?4:0)+(rr===0?8:0);}else v=330+((f>=2&&f<=5&&r>=2&&r<=5)?6:0);s+=(p==='w'||p==='W')?v:-v;}return g.w?s:-s;}
+function dnega(g,d,a,b,ply){if((++nodes&127)===0&&Date.now()>dl)stop=true;if(stop)return 0;const sq=dseq(g);if(!sq.length)return-(MATE-ply);
+ const forced=sq[0][0][0][2]>=0;if(d<=0&&(!forced||d<=-4))return dev(g);sq.sort((x,y)=>y[0].length-x[0].length);let best=-1e9;
+ for(const[,g2]of sq){const v=-dnega(g2,d-1,-b,-a,ply+1);if(stop)return 0;if(v>best)best=v;if(v>a)a=v;if(a>=b)break;}return best;}
+function dBot(g,lv){const sq=dseq(g);if(!sq.length)return[];if(sq.length===1)return sq[0][0];if(lv<=1)return sq[Math.random()*sq.length|0][0];
+ const cfg={2:[2,400],3:[4,1200],4:[7,2500]}[lv];dl=Date.now()+cfg[1];stop=false;nodes=0;let best=sq[0][0];
+ for(let d=1;d<=cfg[0];d++){let al=-1e9,cur=null;for(const[seq,g2]of sq){const v=-dnega(g2,d-1,-1e9,-al,1);if(stop)break;if(!cur||v>cur[1])cur=[seq,v];if(v>al)al=v;}
+  if(stop&&d>1)break;if(cur){best=cur[0];sq.sort((x,y)=>(x[0]===best?-1:0)-(y[0]===best?-1:0));if(cur[1]>MATE-50)break;}}
+ return best;}
+function dResult(g){if(!dsteps(g).length)return g.w?'b':'w';if(g.quiet>=30)return'draw';return null;}
+/* ---------- UI ---------- */
+const own=p=>p!=='.'&&(mode===0?up(p):(p==='w'||p==='W'))===(me==='w');
+function targets(){if(sel<0)return{};const t={};
+ if(mode===0){for(const m of legal(G))if(m[0]===sel)t[m[1]]=G.b[m[1]]!=='.'||(G.b[sel].toLowerCase()==='p'&&m[1]===G.ep);}
+ else for(const s of dsteps(G))if(s[0]===sel)t[s[1]]=s[2]>=0;return t;}
+function draw(){const T=targets(),fl=me==='b';bd.innerHTML='';
+ for(let i=0;i<64;i++){const sq=fl?63-i:i,r=sq>>3,f=sq&7,p=G.b[sq],el=document.createElement('div');
+  el.className='sq '+((r+f)%2?'l':'d')+(sq===sel?' sel':'')+(last.includes(sq)?' last':'')+(sq in T?(T[sq]?' mv cp':' mv'):'');
+  if(mode===0){const co=(c,t)=>{const x=document.createElement('i');x.className='co '+c;x.textContent=t;el.appendChild(x);};if(i%8===0)co('r',(sq>>3)+1);if(i>=56)co('f','abcdefgh'[sq&7]);}
+  if(p!=='.'){if(mode===0){const g=GL[p.toUpperCase()],im=new Image();im.src='https://lichess1.org/assets/piece/cburnett/'+(up(p)?'w':'b')+p.toUpperCase()+'.svg';im.draggable=false;
+    im.onerror=()=>{const s=document.createElement('span');s.textContent=g;s.className=up(p)?'pw':'pb';im.replaceWith(s);};el.appendChild(im);}
+   else{const d=document.createElement('div');d.className='dc '+((p==='w'||p==='W')?'dw':'db');d.textContent=p<'a'?'★':'';el.appendChild(d);}}
+  el.onclick=()=>tap(sq);bd.appendChild(el);}
+ let s;if(over)s=over;else if(busy)s='🤖 Bot o‘ylayapti…';else{s=(G.w===(me==='w'))?'🟢 Sizning navbatingiz':'⏳ Kuting';if(mode===0&&inChk(G))s+=' · ⚠️ Shoh ostida!';if(mode===1&&G.chain)s='🔁 Davom eting — yana urish kerak!';}
+ st.textContent=s;}
+function endCheck(){let r;if(mode===0){r=cResult(G);if(!r)return;over=r==='mate'?(G.w===(me==='w')?'🏁 Mat! Bot yutdi':'🏁 Mat! Siz yutdingiz 🎉'):'🤝 Durang';}
+ else{r=dResult(G);if(!r)return;over=r==='draw'?'🤝 Durang':(r===me?'🏁 Siz yutdingiz 🎉':'🏁 Bot yutdi');}
+ tg&&tg.HapticFeedback&&tg.HapticFeedback.notificationOccurred('success');}
+function botMove(){if(over)return;busy=true;draw();setTimeout(()=>{
+ if(mode===0){const m=cBot(G,lvl);if(m){last=[m[0],m[1]];G=mk(G,m);}}
+ else{const seq=dBot(G,lvl);if(seq.length){last=[seq[0][0],seq[seq.length-1][1]];for(const s of seq)G=dstep(G,s);}}
+ busy=false;endCheck();draw();},60);}
+function tap(sq){if(over||busy||G.w!==(me==='w'))return;const T=targets();
+ if(sel>=0&&sq in T){if(mode===0){const c=legal(G).filter(m=>m[0]===sel&&m[1]===sq),m=c.find(x=>x[2]==='q')||c[0];last=[m[0],m[1]];G=mk(G,m);}
+  else{const s=dsteps(G).find(x=>x[0]===sel&&x[1]===sq);last=[s[0],s[1]];G=dstep(G,s);sel=G.chain?G.chain.pos:-1;draw();if(G.chain)return;}
+  sel=-1;endCheck();draw();if(!over)botMove();return;}
+ if(mode===1&&G.chain)return;
+ if(own(G.b[sq])){sel=sq;if(!Object.keys(targets()).length&&!(mode===1&&G.chain)){sel=-1;tg&&tg.HapticFeedback&&tg.HapticFeedback.notificationOccurred('error');}}else sel=-1;draw();}
+function newGame(){mode=+(tab===1);me=$('#sd').value;lvl=+$('#lv').value;G=mode===0?cNew():dNew();sel=-1;last=[];over=false;busy=false;draw();if(me==='b')botMove();}
+let tab=0;
+function show(t){tab=t;[0,1,2,3].forEach(i=>$('#t'+i).classList.toggle('on',i===t));$('#game').style.display=t<2?'':'none';$('#stk').style.display=t===2?'':'none';$('#tools').style.display=t===3?'':'none';
+ if(t<2)newGame();if(t===2)sStart();else cancelAnimationFrame(raf);}
+[0,1,2,3].forEach(i=>$('#t'+i).onclick=()=>show(i));$('#nw').onclick=newGame;
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(tg)tg.sendData('tool:'+b.dataset.t);else alert('Bu tugma faqat Telegram ichida ishlaydi');});
+
+/* ---------- STACK ---------- */
+const cv=$('#cv'),cx=cv.getContext('2d'),BH=26,DP=14,PRIZE=['⭐ Premium','✨ Plus','⏰ Standard','⏰ Standard','⏰ Standard'];
+let CW=0,CH=0,S=null,raf=0,lastT=0,stars=[];
+for(let i=0;i<40;i++)stars.push([Math.random(),Math.random(),Math.random()*6]);
+function sSize(){CW=Math.min(innerWidth-16,440);CH=Math.max(300,Math.min(innerHeight-250,560));const r=devicePixelRatio||1;cv.style.width=CW+'px';cv.style.height=CH+'px';cv.width=CW*r;cv.height=CH*r;cx.setTransform(r,0,0,r,0,0);}
+function sNew(){const w=CW*.5;S={bl:[{x:(CW-w)/2,w}],w0:w,cur:{x:-w*.5,w,d:1},sc:0,cam:0,deb:[],pt:[],over:false,run:false,t0:0,combo:0,hue:Math.random()*360,flash:0,tOver:0};}
+function sStart(){sSize();sNew();lastT=performance.now();cancelAnimationFrame(raf);raf=requestAnimationFrame(sLoop);sBoard();}
+function col(i,l){return`hsl(${(S.hue+i*9)%360},72%,${l}%)`;}
+function sTap(){if(S.over){if(Date.now()-S.tOver>700)sNew();return;}
+ if(!S.run){S.run=true;S.t0=Date.now();return;}
+ const top=S.bl[S.bl.length-1],c=S.cur,dx=c.x-top.x,n=S.bl.length;
+ if(Math.abs(dx)>=top.w){S.over=true;S.tOver=Date.now();S.deb.push({x:c.x,w:c.w,i:n,off:0,vy:0});tg&&tg.HapticFeedback&&tg.HapticFeedback.notificationOccurred('error');sFinish();return;}
+ let nx,nw;
+ if(Math.abs(dx)<6){nx=top.x;nw=top.w;S.combo++;S.flash=45;S.pt.push({x:nx+nw/2,i:n,r:10,a:1});tg&&tg.HapticFeedback&&tg.HapticFeedback.impactOccurred('medium');
+  if(S.combo>=3&&nw<S.w0){const g=Math.min(8,S.w0-nw);nw+=g;nx-=g/2;}}
+ else{S.combo=0;nw=top.w-Math.abs(dx);if(dx>0){nx=c.x;S.deb.push({x:top.x+top.w,w:dx,i:n,off:0,vy:0});}else{nx=top.x;S.deb.push({x:c.x,w:-dx,i:n,off:0,vy:0});}tg&&tg.HapticFeedback&&tg.HapticFeedback.impactOccurred('light');}
+ S.bl.push({x:nx,w:nw});S.sc++;const d=S.sc%2?1:-1;S.cur={x:d>0?-nw*.5:CW-nw*.5,w:nw,d};}
+function sLoop(t){const dt=Math.min(2.5,(t-lastT)/16.67);lastT=t;
+ if(S.run&&!S.over){const sp=(2.3+Math.min(S.sc,60)*.07)*(CW/400),c=S.cur;c.x+=c.d*sp*dt;if(c.x<=-c.w*.5){c.x=-c.w*.5;c.d=1;}if(c.x>=CW-c.w*.5){c.x=CW-c.w*.5;c.d=-1;}}
+ const tc=Math.max(0,(S.bl.length-5))*BH;S.cam+=(tc-S.cam)*.12*dt;
+ for(const d of S.deb){d.vy+=.55*dt;d.off+=d.vy*dt;}S.deb=S.deb.filter(d=>d.off<CH+200);
+ for(const p of S.pt){p.r+=2.6*dt;p.a-=.04*dt;}S.pt=S.pt.filter(p=>p.a>0);if(S.flash>0)S.flash-=dt;
+ sDraw(t);raf=requestAnimationFrame(sLoop);}
+function by(i){return CH-70-i*BH+S.cam;}
+function block(x,i,w,l,off){const y=by(i)+(off||0),f=col(i,l),t=col(i,l+14),s=col(i,l-16);
+ cx.fillStyle=s;cx.beginPath();cx.moveTo(x+w,y);cx.lineTo(x+w+DP,y-DP*.5);cx.lineTo(x+w+DP,y+BH-DP*.5);cx.lineTo(x+w,y+BH);cx.fill();
+ cx.fillStyle=t;cx.beginPath();cx.moveTo(x,y);cx.lineTo(x+DP,y-DP*.5);cx.lineTo(x+w+DP,y-DP*.5);cx.lineTo(x+w,y);cx.fill();
+ cx.fillStyle=f;cx.fillRect(x,y,w,BH);}
+function sDraw(t){const g=cx.createLinearGradient(0,0,0,CH);g.addColorStop(0,`hsl(${(S.hue+S.sc*3)%360},55%,18%)`);g.addColorStop(1,`hsl(${(S.hue+S.sc*3+60)%360},60%,8%)`);cx.fillStyle=g;cx.fillRect(0,0,CW,CH);
+ for(const s of stars){cx.globalAlpha=.35+.35*Math.sin(t/500+s[2]);cx.fillStyle='#fff';cx.fillRect(s[0]*CW,s[1]*CH,1.6,1.6);}cx.globalAlpha=1;
+ S.bl.forEach((b,i)=>{if(by(i)<CH+BH)block(b.x,i,b.w,52);});
+ for(const d of S.deb)block(d.x,d.i,d.w,52,d.off);
+ if(!S.over)block(S.cur.x,S.bl.length,S.cur.w,60);
+ for(const p of S.pt){cx.globalAlpha=p.a;cx.strokeStyle='#fff';cx.lineWidth=3;cx.beginPath();cx.ellipse(p.x+DP/2,by(p.i)-DP*.2,p.r*1.6,p.r*.7,0,0,7);cx.stroke();}cx.globalAlpha=1;
+ cx.textAlign='center';cx.fillStyle='#fff';cx.shadowColor='rgba(0,0,0,.6)';cx.shadowBlur=8;cx.font='800 64px system-ui';cx.fillText(S.sc,CW/2,78);
+ if(S.flash>0){cx.globalAlpha=Math.min(1,S.flash/20);cx.font='800 22px system-ui';cx.fillStyle='#ffe066';cx.fillText('PERFECT'+(S.combo>1?' ×'+S.combo:'')+'!',CW/2,108);cx.globalAlpha=1;}
+ cx.font='600 17px system-ui';cx.fillStyle='#fff';
+ if(!S.run)cx.fillText('Boshlash uchun bosing 👆',CW/2,CH/2);
+ if(S.over){cx.font='800 30px system-ui';cx.fillText('O‘yin tugadi',CW/2,CH/2-10);cx.font='600 17px system-ui';cx.fillText('Qayta o‘ynash uchun bosing',CW/2,CH/2+22);}
+ cx.shadowBlur=0;}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();if(S)sTap();});
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:undefined);return r.json();}
+function lbRender(d){const L=$('#lb');if(!d||!d.ok){L.innerHTML='<h4>🏆 Haftalik TOP-5</h4>Reyting faqat Telegram ichida ishlaydi.';return;}
+ L.innerHTML='<h4>🏆 Haftalik TOP-5 · '+d.left+' qoldi</h4>'+(d.top.length?d.top.map((x,i)=>`<div class="it ${x.me?'me':''}"><span>${['🥇','🥈','🥉','4️⃣','5️⃣'][i]} ${x.name.replace(/</g,'&lt;')}</span><span>${x.score} · ${PRIZE[i]}</span></div>`).join(''):'<div class="it">Hali hech kim o‘ynamagan — birinchi bo‘ling!</div>')
+ +`<small>Sizning rekordingiz: <b>${d.best}</b>${d.rank?' · o‘rningiz: <b>'+d.rank+'</b>':''}. Sovrin (15 kun tarif) hafta tugagach botga avtomatik beriladi; kamida ${d.min} ball kerak.</small>`;}
+async function sBoard(){try{lbRender(await api('/api/top?d='+encodeURIComponent((tg&&tg.initData)||'')));}catch(e){lbRender(null);}}
+async function sFinish(){try{const d=await api('/api/score',{initData:(tg&&tg.initData)||'',score:S.sc,ms:Date.now()-S.t0});if(d.ok)lbRender(d);else sBoard();}catch(e){}}
+show(0);
+</script></body></html>
