@@ -102,7 +102,9 @@
         "tg_session": "1ApWapzMBu7H8h8sRIere8CtfzgYYEIpC7Jm2EaU3gELBGYg8CvkoC3K-H3ZLEL3AaXXtMWLIw39jx_H5X34aShDb9AhBdRPuusuvPUEiq9WeWCVcdkyhnlD2tDu9Rz2kM68U6nOdj7Cga9jTxH-8ydna7Dc5S7RSM3jf_D7mcMr9gjTCUDS3hSZGHWZYAspaFkCwmhz1ZpOpHB3Lmu-a98HIB16ZYZynaKNDJnk66j2xq7-0FrZBvvDe1OCxFuLXAk5QJqKdDgbJmMEgFLykvgMAoLW5PnGpiWvVvce3F0wwldGw4pxqWsM5fpgDod-jPwd-AWnN49q-BGLfGUER77e85zFH0-8=",
         "prayer_city": "qoqon",
         "apk_guard_active": true,
-        "apk_mode": "delete"
+        "apk_mode": "delete",
+        "tr_day": "2026-12-08",
+        "tr_n": 1
     },
     "6273017130": {
         "balance": 0,
