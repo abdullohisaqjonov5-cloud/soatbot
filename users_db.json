@@ -121,7 +121,9 @@
         "ai_n": 1,
         "brief_on": true,
         "brief_time": "07:00",
-        "brief_last": "2026-12-08"
+        "brief_last": "2026-12-08",
+        "tts_day": "2026-12-08",
+        "tts_n": 1
     },
     "6273017130": {
         "balance": 0,
