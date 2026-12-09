@@ -1137,7 +1137,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8523678155": {
         "balance": 0,
