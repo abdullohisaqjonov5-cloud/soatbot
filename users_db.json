@@ -617,7 +617,9 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "tts_day": "2026-12-09",
+        "tts_n": 1
     },
     "8308204182": {
         "balance": 0,
