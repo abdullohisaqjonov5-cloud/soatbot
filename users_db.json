@@ -380,7 +380,9 @@
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
         "saved_pubg_id": null,
-        "setup_method": "phone"
+        "setup_method": "phone",
+        "tts_day": "2026-12-09",
+        "tts_n": 1
     },
     "8543048560": {
         "balance": 0,
