@@ -48,7 +48,7 @@ from collections import OrderedDict
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, types
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -980,7 +980,7 @@ def used_prayer_cities():
     cities = {DEFAULT_CITY}
     try:
         for u in list(db.values()):
-            if isinstance(u, dict) and u.get("bio_type") == "namoz":
+            if isinstance(u, dict) and (u.get("bio_type") in ("namoz", "taroveh") or u.get("prayer_notify", True)):
                 cities.add(city_of(u))
     except Exception:
         pass
@@ -1026,6 +1026,101 @@ async def refresh_prayer_cache(cities=None):
             print(f"Namoz vaqtlari ({city_name(city)}): manba = {srcs.get(today, 'hisob')}")
     if changed:
         _save_prayer_cache()
+
+
+PN_KEYS = ("bomdod", "peshin", "asr", "shom", "xufton")
+PN_REPEAT = 3          # har bir odamga nechta xabar
+PN_GAP = 2.0           # xabarlar orasidagi soniya
+_pn_done = set()
+
+
+def _pn_texts(key, hhmm, city):
+    nm = PRAYER_NAMES[key]
+    return [
+        f"🕌 <b>{nm} namozi vaqti kirdi!</b>\n⏰ {hhmm} · 📍 {esc(city_name(city))}",
+        f"🤲 <b>{nm}</b> vaqti bo'ldi — namozni qazo qilmang!",
+        f"✅ Tahorat qilib, <b>{nm}</b> namoziga turing. Alloh qabul qilsin! 🌙",
+    ]
+
+
+def _pn_kb(on=True):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="🔕 Namoz eslatmasini o'chirish" if on else "🔔 Namoz eslatmasini yoqish",
+        callback_data="pn_off" if on else "pn_on")]])
+
+
+async def _pn_send_user(uid, key, hhmm, city):
+    texts = _pn_texts(key, hhmm, city)
+    for i in range(PN_REPEAT):
+        try:
+            await bot.send_message(uid, texts[i % len(texts)], parse_mode="HTML",
+                                   reply_markup=_pn_kb(True) if i == PN_REPEAT - 1 else None)
+        except TelegramForbiddenError:
+            get_user_data(uid)["prayer_notify"] = False   # bot bloklangan — boshqa yubormaymiz
+            return
+        except Exception as e:
+            fs = flood_seconds(e)
+            if fs:
+                await asyncio.sleep(min(fs, 30))
+            continue
+        if i < PN_REPEAT - 1:
+            await asyncio.sleep(PN_GAP)
+
+
+async def _pn_send_group(uids, key, hhmm, city):
+    sem = asyncio.Semaphore(15)
+
+    async def one(uid):
+        async with sem:
+            await _pn_send_user(uid, key, hhmm, city)
+    await asyncio.gather(*(one(u) for u in uids), return_exceptions=True)
+    try:
+        save_db(db)
+    except Exception:
+        pass
+
+
+async def prayer_notify_loop():
+    """Har bir namoz vaqti kirganda (bomdod, peshin, asr, shom, xufton) har bir foydalanuvchiga 3 tadan xabar yuboradi."""
+    await asyncio.sleep(25)
+    while True:
+        try:
+            now = datetime.now(TASHKENT_TZ)
+            now_m = _minute_floor(now)
+            by_city = {}
+            for k, u in list(db.items()):
+                if not isinstance(u, dict) or u.get("banned") or u.get("prayer_notify", True) is False:
+                    continue
+                if not str(k).isdigit():
+                    continue
+                by_city.setdefault(city_of(u), []).append(int(k))
+            for city, uids in by_city.items():
+                t = get_prayer_times(now_m.date(), city)
+                for key in PN_KEYS:
+                    start = t[key]
+                    diff = (now_m - start).total_seconds()
+                    pk = f"{now_m.date()}:{city}:{key}"
+                    if 0 <= diff <= 120 and pk not in _pn_done:
+                        _pn_done.add(pk)
+                        asyncio.create_task(_pn_send_group(uids, key, start.strftime("%H:%M"), city))
+            if len(_pn_done) > 400:
+                _pn_done.clear()
+        except Exception as e:
+            print("Namoz bildirishnomasi xatosi:", repr(e)[:200])
+        await asyncio.sleep(15)
+
+
+@dp.callback_query(F.data.in_({"pn_off", "pn_on"}))
+async def pn_toggle_cb(call: types.CallbackQuery):
+    u = get_user_data(call.from_user.id)
+    on = call.data == "pn_on"
+    u["prayer_notify"] = on
+    save_db(db)
+    await call.answer("🔔 Namoz eslatmasi yoqildi" if on else "🔕 Namoz eslatmasi o'chirildi", show_alert=False)
+    try:
+        await call.message.edit_reply_markup(reply_markup=_pn_kb(on))
+    except Exception:
+        pass
 
 
 async def prayer_refresh_loop():
@@ -1082,6 +1177,29 @@ def prayer_line(now_dt, city=DEFAULT_CITY):
     return "🕌 Namoz vaqti"
 
 
+TAROVEH_OFFSET_MIN = 0   # taroveh xufton jamoatidan keyin boshlanadi; kerak bo'lsa masalan 20 qiling
+
+
+def taroveh_line(now_dt, city=DEFAULT_CITY):
+    """🌙 Taroveh: xufton (+offset) dan bomdodgacha. Kirmagan bo'lsa — qachon kirishi va qancha qolgani."""
+    now_m = _minute_floor(now_dt)
+    today = now_m.date()
+    wins = []
+    for off in (-1, 0, 1):
+        d = today + timedelta(days=off)
+        t = get_prayer_times(d, city)
+        nxt = get_prayer_times(d + timedelta(days=1), city)
+        wins.append((t["xufton"] + timedelta(minutes=TAROVEH_OFFSET_MIN), nxt["bomdod"]))
+    wins.sort()
+    for start, end in wins:
+        if start <= now_m < end:
+            return f"🌙 Taroveh {start.strftime('%H:%M')} dan | tugashiga {fmt_dur((end - now_m).total_seconds())} qoldi"
+    for start, end in wins:
+        if start > now_m:
+            return f"🌙 Taroveh {start.strftime('%H:%M')} da | {fmt_dur((start - now_m).total_seconds())} qoldi"
+    return "🌙 Taroveh namozi"
+
+
 def build_bio_extra(u_data, now_dt, now_str):
     """Bio uchun qo'shimcha matn (bio tipiga qarab). Ikkala soat usuli (telefon va Business) shundan foydalanadi."""
     extra = []
@@ -1114,6 +1232,8 @@ def build_bio_extra(u_data, now_dt, now_str):
         extra.append(countdown_line("🌷", "8-martga", 3, 8, now_dt, "🌷 Bugun 8-mart bayrami!"))
     elif b_type == "namoz":
         extra.append(prayer_line(now_dt, city_of(u_data)))
+    elif b_type == "taroveh":
+        extra.append(taroveh_line(now_dt, city_of(u_data)))
     elif b_type == "qurbon_hayiti":
         qh_dt, namoz_time = get_hijri_qurbon_hayiti(now_dt.year)
         if qh_dt.date() < now_dt.date():
@@ -1310,8 +1430,20 @@ def ensure_online_task(user_id):
     return True
 
 
-ULTRA_STEP_DEFAULT = 10
+ULTRA_STEP_DEFAULT = 1          # Ultra: har 1 soniyada yangilanadi (22:11:01 → 22:11:02 → ...)
 ultra_step = {}
+ultra_step_ts = {}
+_ULTRA_SLOW = {1: 2, 2: 3, 3: 5, 5: 10, 10: 15, 15: 30, 30: 60}
+
+
+def ultra_cur_step(user_id):
+    """Hozirgi qadam. Telegram 'flood' bergan bo'lsa qadam vaqtincha kattalashadi, 3 daqiqa xatosiz o'tsa — yana bittaga tezlashadi."""
+    cur = ultra_step.get(user_id, ULTRA_STEP_DEFAULT)
+    if cur > ULTRA_STEP_DEFAULT and time.time() - ultra_step_ts.get(user_id, 0) > 180:
+        cur = {v: k for k, v in _ULTRA_SLOW.items()}.get(cur, ULTRA_STEP_DEFAULT)
+        ultra_step[user_id] = cur
+        ultra_step_ts[user_id] = time.time()
+    return cur
 
 
 def is_ultra(u_data):
@@ -1321,7 +1453,7 @@ def is_ultra(u_data):
 def clock_time_text(user_id, u_data, now_dt):
     """Oddiy tariflarda HH:MM, Ultra'da HH:MM:SS (soniya qadam bo'yicha yaxlitlanadi, masalan 12:25:50)."""
     if is_ultra(u_data):
-        step = ultra_step.get(user_id, ULTRA_STEP_DEFAULT)
+        step = ultra_cur_step(user_id)
         return now_dt.strftime("%H:%M:") + f"{(now_dt.second // step) * step:02d}"
     return now_dt.strftime("%H:%M")
 
@@ -1329,8 +1461,8 @@ def clock_time_text(user_id, u_data, now_dt):
 def clock_sleep_seconds(user_id, u_data):
     now = datetime.now(TASHKENT_TZ)
     if is_ultra(u_data) and u_data.get("nick_clock", True):
-        step = ultra_step.get(user_id, ULTRA_STEP_DEFAULT)
-        return max(step - ((now.second + now.microsecond / 1e6) % step), 0.5)
+        step = ultra_cur_step(user_id)
+        return max(step - ((now.second + now.microsecond / 1e6) % step), 0.2)
     sleep_time = 60 - now.second
     return sleep_time if sleep_time > 0 else 60
 
@@ -1348,7 +1480,8 @@ def flood_seconds(err):
 def ultra_slow_down(user_id, secs):
     """Flood bo'lsa qadamni kattalashtiradi (10 → 15 → 30 → 60 soniya) va kutish vaqtini qaytaradi."""
     cur = ultra_step.get(user_id, ULTRA_STEP_DEFAULT)
-    ultra_step[user_id] = {5: 10, 10: 15, 15: 30, 30: 60}.get(cur, 60)
+    ultra_step[user_id] = _ULTRA_SLOW.get(cur, 60)
+    ultra_step_ts[user_id] = time.time()
     return min(secs, 600)
 
 
@@ -1367,7 +1500,7 @@ def compute_clock_name_and_bio(user_id, u_data, base_bio_text):
         clean_bio = about_text.split("|")[0].strip()
     else:
         clean_bio = about_text
-    clean_bio = re.sub(r"(🕒|⏳|🎂|🎄|✨|🕌|Soat @tmclock_bot|Good|Tug'ilgan|Yangi|Vatan|Qurbon|8-mart).*$", "", clean_bio).strip()
+    clean_bio = re.sub(r"(🕒|⏳|🎂|🎄|✨|🕌|🌙|Soat @tmclock_bot|Good|Tug'ilgan|Yangi|Vatan|Qurbon|8-mart).*$", "", clean_bio).strip()
 
     extra_bio = build_bio_extra(u_data, now_dt, now)
     final_bio = build_final_bio(clean_bio, extra_bio, u_data.get("plan") == "Free")
@@ -1415,7 +1548,7 @@ async def start_business_clock(user_id):
                     pass
 
             if (is_ultra(u_data) and u_data.get("nick_clock", True) and u_data.get("biz_can_name", False)
-                    and datetime.now(TASHKENT_TZ).second >= ultra_step.get(user_id, ULTRA_STEP_DEFAULT)):
+                    and datetime.now(TASHKENT_TZ).second >= ultra_cur_step(user_id)):
                 try:
                     _nd = datetime.now(TASHKENT_TZ)
                     await bot.set_business_account_name(
@@ -1500,7 +1633,7 @@ async def start_user_clock(user_id, client):
             font_style = effective_font(u_data)
             now = apply_font(now_raw, font_style)
             if (is_ultra(u_data) and u_data.get("nick_clock", True)
-                    and now_dt.second >= ultra_step.get(user_id, ULTRA_STEP_DEFAULT)):
+                    and now_dt.second >= ultra_cur_step(user_id)):
                 try:
                     await client(functions.account.UpdateProfileRequest(
                         last_name=apply_font(clock_time_text(user_id, u_data, now_dt), font_style)))
@@ -1540,7 +1673,7 @@ async def start_user_clock(user_id, client):
             else:
                 clean_bio = about_text
             
-            clean_bio = re.sub(r"(🕒|⏳|🎂|🎄|✨|🕌|Soat @tmclock_bot|Good|Tug'ilgan|Yangi|Vatan|Qurbon|8-mart).*$", "", clean_bio).strip()
+            clean_bio = re.sub(r"(🕒|⏳|🎂|🎄|✨|🕌|🌙|Soat @tmclock_bot|Good|Tug'ilgan|Yangi|Vatan|Qurbon|8-mart).*$", "", clean_bio).strip()
             
             extra_bio = build_bio_extra(u_data, now_dt, now)
             final_bio = build_final_bio(clean_bio, extra_bio, u_data.get("plan") == "Free")
@@ -4889,7 +5022,7 @@ async def game_resign(call: types.CallbackQuery):
 def game_menu_kb(kind):
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🤖 Botga qarshi (daraja tanlang)", callback_data=f"gm:{kind}:bot")],
-        [InlineKeyboardButton(text="👥 Do'st bilan (havola orqali)", callback_data=f"gm:{kind}:fr")],
+        [InlineKeyboardButton(text="👥 Do'st bilan (ulashish orqali)", callback_data=f"gm:{kind}:fr")],
     ])
 
 
@@ -4971,8 +5104,9 @@ async def game_menu_cb(call: types.CallbackQuery):
         share = "https://t.me/share/url?url=" + quote(link) + "&text=" + quote(f"{GAME_NAME[m.kind]} o'ynaymizmi? Bosing 👇")
         m.msgs[uid] = call.message.message_id
         await call.message.edit_text(
-            f"👥 <b>Do'st bilan {GAME_NAME[kind]}</b>\n━━━━━━━━━━━━━━━\nHavolani do'stingizga yuboring — u bosgach o'yin boshlanadi "
-            f"(siz oq donalar bilan boshlaysiz):\n\n<code>{link}</code>",
+            f"👥 <b>Do'st bilan {GAME_NAME[kind]}</b>\n━━━━━━━━━━━━━━━\n⏳ <b>Do'st kutilmoqda…</b>\n\n"
+            f"«📤 Do'stga yuborish» tugmasini bosing. Do'stingiz havolani ochishi bilan o'yin <b>o'zi boshlanadi</b> "
+            f"(siz oq donalar bilan boshlaysiz).\n\n<code>{link}</code>",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="📤 Do'stga yuborish", url=share)],
                 [InlineKeyboardButton(text="🔙 Orqaga", callback_data=f"gm:{kind}:menu")]]),
@@ -5048,7 +5182,7 @@ async def admin_ai_test(message: types.Message, state: FSMContext):
 
 DL_URL_RE = re.compile(r"https?://\S+")
 dl_pending = {}
-dl_sem = asyncio.Semaphore(2)
+dl_sem = asyncio.Semaphore(4)
 
 
 class DlState(StatesGroup):
@@ -5075,9 +5209,15 @@ def is_paid_user(u_data):
     return bool(get_active_paid_plan(u_data))
 
 
+_COOKIE_CACHE = {"path": None, "sig": None}
+
+
 def _ytdlp_cookiefile():
     """Instagram/YouTube serverni bloklasa: YTDLP_COOKIES_B64 (base64) yoki YTDLP_COOKIES (Netscape matn) orqali kirish."""
     raw_b64, raw = _env("YTDLP_COOKIES_B64"), os.environ.get("YTDLP_COOKIES", "")
+    sig = hash((raw_b64, raw))
+    if _COOKIE_CACHE["path"] and _COOKIE_CACHE["sig"] == sig and os.path.exists(_COOKIE_CACHE["path"]):
+        return _COOKIE_CACHE["path"]
     try:
         if raw_b64:
             data = base64.b64decode(raw_b64)
@@ -5087,6 +5227,7 @@ def _ytdlp_cookiefile():
             return None
         with open("cookies.txt", "wb") as f:
             f.write(data)
+        _COOKIE_CACHE.update(path="cookies.txt", sig=sig)
         return "cookies.txt"
     except Exception as e:
         print("Cookie faylini yozib bo'lmadi:", e)
@@ -5107,10 +5248,41 @@ def clean_title(t):
     return t or "Qo'shiq"
 
 
+_YT = {"down_until": 0.0}
+
+
+def _yt_alive():
+    return time.time() >= _YT["down_until"]
+
+
+def _yt_mark(err):
+    """YouTube serverni bloklagan bo'lsa, 15 daqiqa uni o'tkazib yuboradi (kutib vaqt yo'qotmaymiz)."""
+    m = str(err).lower()
+    if any(k in m for k in ("sign in", "not a bot", "403", "429", "timed out", "timeout", "confirm", "unable to download", "blocked")):
+        _YT["down_until"] = time.time() + 900
+
+
+async def update_ytdlp_bg():
+    """yt-dlp ni ishga tushganda va har 12 soatda yangilaydi: YouTube/Instagram tez-tez o'zgaradi, eski versiya sekin va xatoli ishlaydi."""
+    def work():
+        try:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--no-cache-dir", "--quiet", "yt-dlp"],
+                           timeout=180, check=False, capture_output=True)
+            for m in [m for m in list(sys.modules) if m == "yt_dlp" or m.startswith("yt_dlp.")]:
+                del sys.modules[m]
+            import yt_dlp
+            print("yt-dlp versiyasi:", yt_dlp.version.__version__)
+        except Exception as e:
+            print("yt-dlp yangilanmadi:", repr(e)[:150])
+    while True:
+        await asyncio.to_thread(work)
+        await asyncio.sleep(12 * 3600)
+
+
 def _flat_search(prefix, q, n=10):
     import yt_dlp
     opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
-            "socket_timeout": 8, "retries": 0, "extractor_retries": 0}
+            "socket_timeout": 5, "retries": 0, "extractor_retries": 0}
     cf = _ytdlp_cookiefile()
     if cf:
         opts["cookiefile"] = cf
@@ -5129,26 +5301,69 @@ def _flat_search(prefix, q, n=10):
     return out
 
 
+_search_cache = {}
+
+
 async def music_search(q):
-    """YouTube va SoundCloud'dan parallel qidiradi (eng ko'pi bilan 12 soniya), natijalarni aralashtiradi."""
-    tasks = [asyncio.wait_for(asyncio.to_thread(_flat_search, p, q, 10), 12) for p in ("ytsearch", "scsearch")]
-    res = await asyncio.gather(*tasks, return_exceptions=True)
-    lists = []
-    for r in res:
-        if isinstance(r, Exception):
-            print("Qidiruv xatosi:", repr(r)[:160])
-        elif r:
-            lists.append(r)
+    """YouTube va SoundCloud parallel. Birinchi natija kelishi bilan 1.2 soniya kutib qaytaradi. Natijalar 30 daqiqa keshlanadi."""
+    key = re.sub(r"\s+", " ", q.lower().strip())
+    hit = _search_cache.get(key)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    prefixes = ["scsearch"] + (["ytsearch"] if _yt_alive() else [])
+    tasks = {asyncio.ensure_future(asyncio.wait_for(asyncio.to_thread(_flat_search, p, q, 10), 6)): p for p in prefixes}
+    pending, found = set(tasks), {}
+    while pending:
+        done, pending = await asyncio.wait(pending, timeout=(0.6 if found else None), return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            break
+        for d in done:
+            p = tasks[d]
+            try:
+                r = d.result()
+            except Exception as e:
+                print("Qidiruv xatosi:", p, repr(e)[:160])
+                if p == "ytsearch":
+                    _yt_mark(e)
+                continue
+            if r:
+                found[p] = r
+                if p == "ytsearch":
+                    _YT["down_until"] = 0.0
+    for t in pending:
+        t.cancel()
+    lists = [found[p] for p in ("ytsearch", "scsearch") if p in found]
     out, seen = [], set()
     for i in range(10):
         for lst in lists:
             if i < len(lst) and lst[i]["url"] not in seen:
                 seen.add(lst[i]["url"])
                 out.append(lst[i])
-    return out[:20]
+    out = out[:20]
+    if out:
+        _search_cache[key] = (time.time(), out)
+        if len(_search_cache) > 200:
+            _search_cache.pop(next(iter(_search_cache)))
+    return out
 
 
 music_results = {}
+music_prefetch = {}
+
+
+def _prefetch_drop(uid, only=None):
+    """Oldindan yuklangan faylni (ishlatilmagan bo'lsa) tozalaydi."""
+    import shutil
+    pf = music_prefetch.get(uid)
+    if not pf or (only is not None and pf["task"] is not only):
+        return
+    music_prefetch.pop(uid, None)
+    t = pf["task"]
+    if t.done():
+        if not t.cancelled() and t.exception() is None:
+            shutil.rmtree(t.result()[2], ignore_errors=True)
+    else:
+        t.add_done_callback(lambda f: (not f.cancelled() and f.exception() is None) and shutil.rmtree(f.result()[2], ignore_errors=True))
 
 
 def _mm(sec):
@@ -5191,6 +5406,12 @@ async def music_show_list(message, text, st=None):
     music_results[uid] = {"q": text, "items": items, "page": 0}
     t, kb = music_view(uid)
     await message.answer(t, reply_markup=kb, parse_mode="HTML")
+    top = items[0]
+    if dl_sem._value > 0 and (top["src"] != "ytsearch" or _yt_alive()):
+        _prefetch_drop(uid)
+        task = asyncio.ensure_future(_fetch_only(top["url"], "a"))
+        music_prefetch[uid] = {"url": top["url"], "task": task}
+        asyncio.get_running_loop().call_later(300, _prefetch_drop, uid, task)
 
 
 @dp.callback_query(F.data.startswith("msp:"))
@@ -5212,6 +5433,7 @@ async def music_page_cb(call: types.CallbackQuery):
 @dp.callback_query(F.data == "msx")
 async def music_close_cb(call: types.CallbackQuery):
     music_results.pop(call.from_user.id, None)
+    _prefetch_drop(call.from_user.id)
     await call.answer()
     try:
         await call.message.delete()
@@ -5228,26 +5450,90 @@ async def music_pick_cb(call: types.CallbackQuery):
         await call.answer("Ro'yxat eskirdi, qayta qidiring.", show_alert=True)
         return
     await call.answer("⏳ Yuklanmoqda…")
+    uid, idx = call.from_user.id, int(call.data.split(":")[1])
+    pf, pre = music_prefetch.get(uid), None
+    if pf and idx == 0 and pf["url"] == it["url"]:
+        music_prefetch.pop(uid, None)
+        pre = pf["task"]
+    else:
+        _prefetch_drop(uid)
     st = await call.message.answer(f"⏳ «{esc(it['title'][:50])}» yuklanmoqda…", parse_mode="HTML")
-    ok = await dl_send(call.message.chat.id, it["url"], "a", st)
+    if it["src"] == "ytsearch" and not _yt_alive() and pre is None:
+        ok = await dl_send(call.message.chat.id, "scsearch1:" + it["title"], "a", st)
+        return
+    ok = await dl_send(call.message.chat.id, it["url"], "a", st, pre=pre)
     if not ok and it["src"] == "ytsearch":
         st = await call.message.answer("🔁 Boshqa manbadan urinib ko'ryapman…")
         await dl_send(call.message.chat.id, "ytsearch1:" + it["title"], "a", st)
 
 
+_YT_URL_RE = re.compile(r"(?:youtube\.com|youtu\.be|music\.youtube\.com)", re.I)
+_YT_CLIENT_CHAIN = [None, ["tv", "mweb"], ["android_vr", "web_embedded"]]
+_NO_RETRY = ("private", "unavailable", "does not pass", "duration", "unsupported url", "copyright", "removed", "age-restricted")
+
+
+def _cobalt_download(url, mode, outdir):
+    """Zaxira: o'zingizning Cobalt serveringiz (COBALT_API_URL, ixtiyoriy COBALT_API_KEY). Yo'q bo'lsa None."""
+    api = _env("COBALT_API_URL")
+    if not api:
+        return None
+    import urllib.request
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+    if _env("COBALT_API_KEY"):
+        headers["Authorization"] = "Api-Key " + _env("COBALT_API_KEY")
+    body = json.dumps({"url": url, "downloadMode": "audio" if mode == "a" else "auto", "videoQuality": "720", "audioFormat": "mp3"}).encode()
+    with urllib.request.urlopen(urllib.request.Request(api.rstrip("/") + "/", data=body, headers=headers, method="POST"), timeout=20) as r:
+        d = json.loads(r.read())
+    if d.get("status") not in ("tunnel", "redirect") or not d.get("url"):
+        return None
+    fname = re.sub(r"[^\w.\- ]", "_", d.get("filename") or ("audio.mp3" if mode == "a" else "video.mp4"))[:80]
+    path = os.path.join(outdir, fname)
+    total = 0
+    with urllib.request.urlopen(urllib.request.Request(d["url"], headers={"User-Agent": "Mozilla/5.0"}), timeout=60) as r, open(path, "wb") as f:
+        while True:
+            chunk = r.read(1 << 16)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 49 * 1024 * 1024:
+                raise RuntimeError("fayl 50 MB dan katta")
+            f.write(chunk)
+    return path, {"title": os.path.splitext(fname)[0], "duration": 0}
+
+
 def _dl_sync(target, mode, outdir):
-    """Havola bo'lsa — to'g'ridan-to'g'ri. Qo'shiq nomi bo'lsa: YouTube (bir necha mijoz), bo'lmasa SoundCloud."""
+    """Havola bo'lsa — to'g'ridan-to'g'ri (YouTube bo'lsa bir necha mijoz, keyin Cobalt). Qo'shiq nomi bo'lsa: YouTube, bo'lmasa SoundCloud."""
     if not target.startswith("ytsearch1:"):
-        return _dl_one(target, mode, outdir)
+        if not _YT_URL_RE.search(target):
+            return _dl_one(target, mode, outdir)
+        last = None
+        for clients in _YT_CLIENT_CHAIN:
+            try:
+                extra = {"extractor_args": {"youtube": {"player_client": clients}}} if clients else None
+                return _dl_one(target, mode, outdir, extra)
+            except Exception as e:
+                last = e
+                print("YouTube urinish xatosi:", str(e)[:160])
+                if any(k in str(e).lower() for k in _NO_RETRY):
+                    raise
+        try:
+            r = _cobalt_download(target, mode, outdir)
+            if r:
+                return r
+        except Exception as e:
+            print("Cobalt xatosi:", str(e)[:160])
+        raise last
     q = target.split(":", 1)[1]
-    tries = [("ytsearch1:" + q, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}}),
-             ("ytsearch1:" + q, None), ("scsearch1:" + q, None)]
+    tries = ([("ytsearch1:" + q, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}})] if _yt_alive() else []) \
+        + [("scsearch1:" + q, None)]
     first_err = None
     for t, extra in tries:
         try:
             return _dl_one(t, mode, outdir, extra)
         except Exception as e:
             print(f"Qidiruv ({t[:2]}) xatosi:", str(e)[:200])
+            if t.startswith("ytsearch"):
+                _yt_mark(e)
             first_err = first_err or e
     raise first_err
 
@@ -5272,12 +5558,14 @@ def _dl_one(target, mode, outdir, extra=None):
     import yt_dlp
     from yt_dlp.utils import match_filter_func
     if mode == "v":
-        fmt = "best[ext=mp4][filesize<49M]/best[ext=mp4][filesize_approx<49M]/best[filesize<49M]/best[ext=mp4]/best"
+        fmt = "best[ext=mp4][height<=720][filesize<49M]/best[ext=mp4][height<=720]/best[ext=mp4][filesize<49M]/best[ext=mp4]/best"
     else:
         fmt = "bestaudio[ext=m4a][filesize<49M]/bestaudio[filesize<49M]/bestaudio/best"
     opts = {
         "format": fmt, "outtmpl": os.path.join(outdir, "%(id)s.%(ext)s"), "quiet": True, "no_warnings": True,
-        "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 25, "retries": 2,
+        "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 12, "retries": 1, "extractor_retries": 1,
+        "fragment_retries": 1, "concurrent_fragment_downloads": 8, "http_chunk_size": 10485760,
+        "noprogress": True, "cachedir": "/tmp/yt-dlp-cache",
         "match_filter": match_filter_func("duration <? 1500"), "logger": _DlLog(),
     }
     cf = _ytdlp_cookiefile()
@@ -5304,15 +5592,39 @@ def _dl_one(target, mode, outdir, extra=None):
     return path, info
 
 
-async def dl_send(chat_id, target, mode, status_msg=None):
-    """target: havola yoki 'ytsearch1:nom'. mode: 'v' video | 'a' audio. Muvaffaqiyatli bo'lsa True."""
+async def _fetch_only(target, mode):
+    """Faqat yuklab oladi: (path, info, tmpdir)."""
     import shutil
     import tempfile
     tmp = tempfile.mkdtemp(prefix="dl_")
-    tag = await bot_tag()
     try:
         async with dl_sem:
             path, info = await asyncio.wait_for(asyncio.to_thread(_dl_sync, target, mode, tmp), timeout=240)
+        return path, info, tmp
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+
+async def dl_send(chat_id, target, mode, status_msg=None, pre=None):
+    """target: havola yoki 'ytsearch1:nom'. mode: 'v' video | 'a' audio. pre — oldindan yuklanayotgan vazifa. Muvaffaqiyatli bo'lsa True."""
+    import shutil
+    import tempfile
+    tmp = None
+    tag = await bot_tag()
+    try:
+        got = None
+        if pre is not None:
+            try:
+                got = await asyncio.wait_for(asyncio.shield(pre), timeout=60)
+            except Exception:
+                got = None
+        if got:
+            path, info, tmp = got
+        else:
+            tmp = tempfile.mkdtemp(prefix="dl_")
+            async with dl_sem:
+                path, info = await asyncio.wait_for(asyncio.to_thread(_dl_sync, target, mode, tmp), timeout=240)
         if not path or not os.path.exists(path):
             raise RuntimeError("fayl topilmadi")
         if os.path.getsize(path) > 49.5 * 1024 * 1024:
@@ -5359,7 +5671,8 @@ async def dl_send(chat_id, target, mode, status_msg=None):
             hint = "Yuklab bo'lmadi. Havola ochiq ekanini tekshiring yoki keyinroq urinib ko'ring."
         await bot.send_message(chat_id, f"❌ {hint}")
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
         if status_msg:
             try:
                 await status_msg.delete()
@@ -5490,12 +5803,12 @@ async def identify_song(data, mime):
     """Audio -> (artist, title, query, confidence). Mualliflik filtri bo'lsa, so'zlarsiz qayta so'raydi."""
     try:
         raw = await ai_complete(MUSIC_SYSTEM, "Listen to this audio and return the JSON.", max_tokens=1024,
-                                media=(data, mime), json_mode=True, temp=0.0)
+                                media=(data, mime), json_mode=True, temp=0.0, fast=True)
     except GeminiError as e:
         if e.kind not in ("blocked", "empty"):
             raise
         raw = await ai_complete(MUSIC_SYSTEM_NOLYRICS, "Identify the song in this audio. Do not quote lyrics.",
-                                max_tokens=512, media=(data, mime), json_mode=True)
+                                max_tokens=512, media=(data, mime), json_mode=True, fast=True)
     try:
         d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
     except Exception:
@@ -5737,7 +6050,7 @@ def quota_refund(u_data, key):
         save_db(db)
 
 
-async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp=None):
+async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp=None, fast=False):
     """Bitta model bilan so'rov. Muvaffaqiyatda matn qaytaradi, aks holda GeminiError."""
     cfg = {"maxOutputTokens": max_tokens, "temperature": temp if temp is not None else (0.2 if json_mode else 0.7)}
     if json_mode:
@@ -5746,6 +6059,8 @@ async def _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp=No
         cfg["thinkingConfig"] = {"thinkingBudget": 0}
     elif "2.5" not in model:
         cfg["maxOutputTokens"] = max_tokens + 2048
+        if fast and "pro" not in model:
+            cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}   # 400 bo'lsa pastda avtomatik olib tashlanadi
     payload = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": parts_in}],
@@ -5833,7 +6148,7 @@ async def _discover_models(s):
     return names
 
 
-async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False, temp=None, prefer_pro=False):
+async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False, temp=None, prefer_pro=False, fast=False):
     """Gemini'dan javob oladi. Xatoda GeminiError (kind bilan) tashlaydi. Kvota/model xatosida keyingi modelga o'tadi."""
     if not AI_KEY:
         raise GeminiError("no_key")
@@ -5856,7 +6171,7 @@ async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False
                 models = pros[:2] + models
         for model in models:
             try:
-                return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp)
+                return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp, fast)
             except GeminiError as e:
                 if e.kind in ("quota", "model", "empty", "overload"):
                     print(f"Gemini {model}: {e}")
@@ -6753,19 +7068,21 @@ async def wheel_animate(msg, win):
         await asyncio.sleep(0.55 if left > 4 else (0.7, 0.9, 1.1, 1.3)[4 - left] if left else 0.4)
 
 
-@dp.callback_query(F.data == "wheel_spin")
-async def wheel_spin(call: types.CallbackQuery):
-    u = get_user_data(call.from_user.id)
-    now = apk_now()
-    today = now.strftime("%Y-%m-%d")
-    if u.get("wheel_day") == today:
-        await call.answer("Bugun aylantirgansiz. Ertaga qaytib keling! 🙂", show_alert=True)
-        return
-    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
-    u["wheel_streak"] = (u.get("wheel_streak", 0) + 1) if u.get("wheel_day") == yesterday else 1
-    u["wheel_day"] = today
-    weights = [p[0] for p in WHEEL_PRIZES]
-    _, text, prize = random.choices(WHEEL_PRIZES, weights=weights, k=1)[0]
+def _slot_prize_index(v):
+    """🎰 natijasi (1..64) -> WHEEL_PRIZES indeksi. 777 (64) va BAR-BAR-BAR (1) = JACKPOT. Qolganlari vazn bo'yicha."""
+    if v in (64, 1):
+        return len(WHEEL_PRIZES) - 1
+    ws = [p[0] for p in WHEEL_PRIZES[:-1]]
+    r = ((v - 2) % 62) / 62.0 * sum(ws)
+    acc = 0
+    for i, w in enumerate(ws):
+        acc += w
+        if r < acc:
+            return i
+    return 0
+
+
+def _wheel_apply(u, prize, now):
     extra = ""
     if prize:
         kind, val = prize
@@ -6780,20 +7097,54 @@ async def wheel_spin(call: types.CallbackQuery):
                 u["plan_expire"] = (cur[2] + timedelta(days=1)).strftime(fmt)
             else:
                 u["plan"], u["plan_start"], u["plan_expire"] = "Standard", now.strftime(fmt), (now + timedelta(days=1)).strftime(fmt)
+    return extra
+
+
+@dp.callback_query(F.data == "wheel_spin")
+async def wheel_spin(call: types.CallbackQuery):
+    u = get_user_data(call.from_user.id)
+    now = apk_now()
+    today = now.strftime("%Y-%m-%d")
+    if u.get("wheel_day") == today:
+        await call.answer("Bugun aylantirgansiz. Ertaga qaytib keling! 🙂", show_alert=True)
+        return
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    u["wheel_streak"] = (u.get("wheel_streak", 0) + 1) if u.get("wheel_day") == yesterday else 1
+    u["wheel_day"] = today
+    save_db(db)
+    await call.answer("🎰 Aylanmoqda…")
+    try:
+        await call.message.edit_text("🎰 <b>OMAD G'ILDIRAGI aylanmoqda…</b>\n\n🍀 Omad sizga yor bo'lsin!", parse_mode="HTML")
+    except Exception:
+        pass
+    # 1) Telegram'ning haqiqiy aylanuvchi 🎰 emojisi (natijani bot emas, Telegram tanlaydi — halol)
+    prize, emoji, value = None, None, None
+    try:
+        dmsg = await bot.send_dice(call.message.chat.id, emoji="🎰")
+        value = dmsg.dice.value
+        await asyncio.sleep(3.2)   # aylanish animatsiyasi tugashi uchun
+        idx = _slot_prize_index(value)
+        _, text, prize = WHEEL_PRIZES[idx]
+        emoji = _PRIZE_EMOJI.get(prize, "🙂")
+    except Exception as e:
+        print("🎰 dice xatosi, eski animatsiya:", e)
+        weights = [p[0] for p in WHEEL_PRIZES]
+        _, text, prize = random.choices(WHEEL_PRIZES, weights=weights, k=1)[0]
+        emoji = _PRIZE_EMOJI.get(prize, "🙂")
+        try:
+            await wheel_animate(call.message, emoji)
+        except Exception as e2:
+            print("G'ildirak animatsiyasi:", e2)
+    extra = _wheel_apply(u, prize, now)
     if u["wheel_streak"] % 7 == 0:
         u["apk_xp"] = u.get("apk_xp", 0) + 5
         extra += "\n\n🔥 7 kun ketma-ket! <b>+5 XP</b> bonus!"
     save_db(db)
-    await call.answer()
-    try:
-        await wheel_animate(call.message, _PRIZE_EMOJI.get(prize, "🙂"))
-    except Exception as e:
-        print("G'ildirak animatsiyasi:", e)
     burst = "🎉🎊🎉🎊🎉\n" if prize and prize[0] == "plan" else ""
     try:
-        await call.message.edit_text(f"🎡 <b>G'ildirak to'xtadi!</b> {_PRIZE_EMOJI.get(prize, '🙂')}\n\n{burst}{text}{extra}\n\n🔥 Ketma-ket: <b>{u['wheel_streak']}</b> kun", parse_mode="HTML")
+        await call.message.edit_text(f"🎡 <b>G'ildirak to'xtadi!</b> {emoji}\n\n{burst}{text}{extra}\n\n🔥 Ketma-ket: <b>{u['wheel_streak']}</b> kun", parse_mode="HTML")
     except Exception:
-        pass
+        await call.message.answer(f"🎡 <b>G'ildirak to'xtadi!</b> {emoji}\n\n{burst}{text}{extra}", parse_mode="HTML")
 
 
 class AutoReplyState(StatesGroup):
@@ -7211,7 +7562,7 @@ async def start_cmd(message: types.Message, state: FSMContext):
         await game_join(message, args[1][2:])
         return
     if len(args) > 1 and args[1].startswith("play_") and _WA_URL:
-        await message.answer("👥 Do'stingiz sizni o'yinga chaqirdi! Kirish uchun bosing 👇",
+        await message.answer("👥 Do'stingiz sizni o'yinga chaqirdi!\n⏳ U sizni kutyapti — pastdagi tugmani bosing, o'yin darhol boshlanadi 👇",
                              reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                                  text="🎮 O'yinga kirish", web_app=WebAppInfo(url=f"{_WA_URL}?join={args[1][5:15]}"))]]))
         return
@@ -7883,7 +8234,8 @@ def tariffs_view(prefix="buy_plan_", changing=False):
         "💰 Narxi: 20,000 so'm / oy\n"
         "✨ Imkoniyatlar:\n"
         "> Premium'ning HAMMA imkoniyati: ✅\n"
-        "> Soat SEKUNDGACHA yuradi (12:25:55): ✅\n\n"
+        "> Soat HAR SONIYADA yuradi (22:11:01 → 22:11:02 → 22:11:03…): ✅\n"
+        "> Telegram cheklov qo'ysa, avtomatik sekinlashib, keyin yana tezlashadi: ✅\n\n"
         "🏆 <b>Haftalik musobaqa:</b> «Firibgarni top» o'yinida TOP-1 ⭐️ Premium, TOP-2 ✨ Plus, "
         "TOP-3…5 ⏰ Standard — 15 kun BEPUL!\n\n"
         "━━━━━━━━━━━━━━━\n"
@@ -7904,7 +8256,7 @@ def tariffs_view(prefix="buy_plan_", changing=False):
                 InlineKeyboardButton(text="✨ Plus", callback_data=f"{prefix}Plus"),
                 InlineKeyboardButton(text="⭐️ Premium", callback_data=f"{prefix}Premium"),
             ],
-            [InlineKeyboardButton(text="💎 Ultra Premium — soniyali soat", callback_data=f"{prefix}Ultra")],
+            [InlineKeyboardButton(text="💎 Ultra Premium — har soniya yuradigan soat", callback_data=f"{prefix}Ultra")],
             [
                 InlineKeyboardButton(text="🔙 Orqaga", callback_data="back_to_tariffs")
                 if changing else
@@ -8325,11 +8677,14 @@ async def set_bio_menu_cb(call: types.CallbackQuery):
         "vatan_himoyachilari": "14-yanvar (Vatan himoyachilari)",
         "sakkiz_mart": "8-mart (Xalqaro xotin-qizlar)",
         "namoz": "Namoz vaqtlari (Toshkent)",
+        "taroveh": "Taroveh namozi 🌙",
         "qurbon_hayiti": "Qurbon hayiti & Namoz vaqti"
     }
     bio_type_text = type_names.get(b_type, "Oddiy bio soat")
     if b_type == "namoz":
         bio_type_text = f"Namoz vaqtlari ({city_name(city_of(u_data))})"
+    elif b_type == "taroveh":
+        bio_type_text = f"Taroveh namozi ({city_name(city_of(u_data))})"
     
     toggle_text = "Bioni o'chirish" if bio_active else "Bioni yoqish"
     toggle_cb = "toggle_bio_off" if bio_active else "toggle_bio_on"
@@ -8354,7 +8709,7 @@ async def set_bio_menu_cb(call: types.CallbackQuery):
         ]
     )
     
-    if b_type == "namoz":
+    if b_type in ("namoz", "taroveh"):
         kb.inline_keyboard.insert(2, [InlineKeyboardButton(text="🏙 Shaharni o'zgartirish", callback_data="namoz_city_menu")])
 
     info_note = ""
@@ -8411,6 +8766,7 @@ async def choose_bio_type_menu_cb(call: types.CallbackQuery):
             [InlineKeyboardButton(text=mark("14-yanvar", "vatan_himoyachilari"), callback_data="set_btype_vatan_himoyachilari")],
             [InlineKeyboardButton(text=mark("8-mart", "sakkiz_mart"), callback_data="set_btype_sakkiz_mart")],
             [InlineKeyboardButton(text=mark("Namoz vaqtlari 🕌", "namoz"), callback_data="set_btype_namoz")],
+            [InlineKeyboardButton(text=mark("Taroveh namozi 🌙", "taroveh"), callback_data="set_btype_taroveh")],
             [InlineKeyboardButton(text=mark("Qurbon hayiti & Namoz", "qurbon_hayiti"), callback_data="set_btype_qurbon_hayiti")],
             [InlineKeyboardButton(text="🔙 Orqaga", callback_data="set_bio_menu")],
         ]
@@ -8423,6 +8779,7 @@ async def choose_bio_type_menu_cb(call: types.CallbackQuery):
         "🎂 Tug'ilgan kun - Shaxsiy sana\n"
         "🎄 Yangi yil - 1-yanvar 00:00 gacha kun, soat va daqiqa\n"
         "🕌 Namoz vaqtlari - Toshkent bo'yicha: hozirgi namoz qachon kirdi/chiqadi va qancha vaqt qolgani\n"
+        "🌙 Taroveh namozi - xufton namozidan bomdodgacha: taroveh qachon boshlanadi va qancha vaqt qolgani\n"
         "🎖 14-yanvar - Vatan himoyachilari kuni va qolgan vaqt/hafta kuni\n"
         "🌷 8-mart - Xalqaro xotin-qizlar kuni va qolgan vaqt/hafta kuni\n"
         "🕌 Qurbon hayiti - Hayit kuni, hafta kuni, qolgan soat/kun va hayit namoz vaqti"
@@ -8450,7 +8807,7 @@ async def set_btype_callback(call: types.CallbackQuery, state: FSMContext):
         )
         return
 
-    if btype == "namoz":
+    if btype in ("namoz", "taroveh"):
         await call.answer("Bio tipi o'zgartirildi!")
         await show_namoz_city_menu(call)
         return
@@ -8517,7 +8874,8 @@ async def namoz_city_pick_cb(call: types.CallbackQuery):
         await call.answer(f"❌ Bio tiplarini o'zgartirish {BIO_PLANS_TEXT} tariflarida mavjud!", show_alert=True)
         return
     u_data["prayer_city"] = key
-    u_data["bio_type"] = "namoz"
+    if u_data.get("bio_type") != "taroveh":
+        u_data["bio_type"] = "namoz"
     save_db(db)
     asyncio.create_task(_after_city_change(call.from_user.id, key))
     await call.answer(f"✅ {city_name(key)} tanlandi")
@@ -9440,6 +9798,21 @@ async def resume_active_clocks():
                     pass
 
 
+async def self_keepalive():
+    """Render bepul tarifida 15 daqiqa harakatsizlikdan keyin servis uxlaydi — shuni oldini oladi (kech javobning asosiy sababi)."""
+    url = (os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if not url:
+        return
+    while True:
+        await asyncio.sleep(540)
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.get(url + "/", timeout=aiohttp.ClientTimeout(total=20)) as r:
+                    await r.read()
+        except Exception as e:
+            print("keepalive:", repr(e)[:100])
+
+
 async def main():
     global MAIN_LOOP
     MAIN_LOOP = asyncio.get_running_loop()
@@ -9469,8 +9842,11 @@ async def main():
     global _last_synced
     _last_synced = copy.deepcopy(db)
     asyncio.create_task(prayer_refresh_loop())
+    asyncio.create_task(prayer_notify_loop())
+    asyncio.create_task(update_ytdlp_bg())
     asyncio.create_task(resume_active_clocks())
     asyncio.create_task(services_loop())
+    asyncio.create_task(self_keepalive())
     dp.message.outer_middleware(BanMiddleware())
     dp.callback_query.outer_middleware(BanMiddleware())
     if GITHUB_TOKEN:
