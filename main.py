@@ -1,4 +1,4 @@
-\import os
+import os
 import subprocess
 import sys
 
@@ -1039,22 +1039,28 @@ def _pn_texts(key, hhmm, city):
     return [
         f"🕌 <b>{nm} namozi vaqti kirdi!</b>\n⏰ {hhmm} · 📍 {esc(city_name(city))}",
         f"🤲 <b>{nm}</b> vaqti bo'ldi — namozni qazo qilmang!",
-        f"✅ Tahorat qilib, <b>{nm}</b> namoziga turing. Alloh qabul qilsin! 🌙",
+        f"✅ Tahorat qilib, <b>{nm}</b> namoziga turing. Alloh qabul qilsin! 🌙\n\n"
+        "🎁 Namoz o'qib, joynamozda rasm yuborsangiz — haftalik <b>Premium</b> sovg'a!",
     ]
 
 
-def _pn_kb(on=True):
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+def _pn_kb(on=True, key=None, day=None):
+    rows = []
+    if key and day:
+        rows.append([InlineKeyboardButton(text="🕌 Namoz o'qishni boshladim 🎁", callback_data=f"pq:{key}:{day}")])
+    rows.append([InlineKeyboardButton(
         text="🔕 Namoz eslatmasini o'chirish" if on else "🔔 Namoz eslatmasini yoqish",
-        callback_data="pn_off" if on else "pn_on")]])
+        callback_data="pn_off" if on else "pn_on")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 async def _pn_send_user(uid, key, hhmm, city):
     texts = _pn_texts(key, hhmm, city)
+    day = datetime.now(TASHKENT_TZ).strftime("%Y%m%d")
     for i in range(PN_REPEAT):
         try:
             await bot.send_message(uid, texts[i % len(texts)], parse_mode="HTML",
-                                   reply_markup=_pn_kb(True) if i == PN_REPEAT - 1 else None)
+                                   reply_markup=_pn_kb(True, key, day) if i == PN_REPEAT - 1 else None)
         except TelegramForbiddenError:
             get_user_data(uid)["prayer_notify"] = False   # bot bloklangan — boshqa yubormaymiz
             return
@@ -1118,9 +1124,248 @@ async def pn_toggle_cb(call: types.CallbackQuery):
     save_db(db)
     await call.answer("🔔 Namoz eslatmasi yoqildi" if on else "🔕 Namoz eslatmasi o'chirildi", show_alert=False)
     try:
-        await call.message.edit_reply_markup(reply_markup=_pn_kb(on))
+        key = day = None
+        for row in (call.message.reply_markup.inline_keyboard if call.message.reply_markup else []):
+            for b in row:
+                if (b.callback_data or "").startswith("pq:"):
+                    _, key, day = b.callback_data.split(":")
+        await call.message.edit_reply_markup(reply_markup=_pn_kb(on, key, day))
     except Exception:
         pass
+
+
+# ======================= NAMOZ O'QIGANLARGA PREMIUM =======================
+PRAYER_REWARD_PLAN = "Premium"
+PRAYER_REWARD_DAYS = 7          # mukofot muddati
+PRAYER_STREAK_DAYS = 7          # ketma-ket nechta kun namoz o'qilsa mukofot beriladi
+PRAYER_MIN_PER_DAY = 1          # kun hisoblanishi uchun rasm bilan tasdiqlangan kamida nechta namoz
+PRAYER_PHOTO_WAIT = 40 * 60     # "boshladim" bosilgach rasm yuborish uchun soniya
+PRAYER_HASH_FILE = "prayer_photos.json"
+PRAYER_HASH_DIST = 12           # 256 bitli dHash: shundan kam farq = bir xil rasm
+_pray_hashes = []               # [(hex, uid)] — boshqa odamning/oldingi rasmini qayta yuborishni ushlaydi
+_pray_lock = threading.Lock()
+
+
+class PrayerPhotoState(StatesGroup):
+    waiting = State()
+
+
+def _pray_load_hashes():
+    try:
+        with open(PRAYER_HASH_FILE, "r", encoding="utf-8") as f:
+            _pray_hashes[:] = [tuple(x) for x in json.load(f)][-5000:]
+    except Exception:
+        pass
+
+
+def _pray_save_hashes():
+    try:
+        with _pray_lock, open(PRAYER_HASH_FILE, "w", encoding="utf-8") as f:
+            json.dump(_pray_hashes[-5000:], f)
+    except Exception as e:
+        print("Namoz rasm hashini saqlashda xato:", e)
+
+
+_pray_load_hashes()
+
+
+def _dhash_hex(data):
+    """256 bitli dHash (Pillow bor bo'lsa). Yo'q bo'lsa None."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(data)).convert("L").resize((17, 16))
+        px = list(im.getdata())
+        bits = 0
+        for y in range(16):
+            for x in range(16):
+                bits = (bits << 1) | (1 if px[y * 17 + x] > px[y * 17 + x + 1] else 0)
+        return f"{bits:064x}"
+    except Exception:
+        return None
+
+
+def _is_dup_hash(h):
+    hv = int(h, 16)
+    for old, _uid in _pray_hashes:
+        if bin(hv ^ int(old, 16)).count("1") <= PRAYER_HASH_DIST:
+            return True
+    return False
+
+
+def _pq_window(key, d, city):
+    """Namoz vaqti oralig'i: (boshlanishi, tugashi)."""
+    t = get_prayer_times(d, city)
+    start = t[key]
+    if key == "bomdod":
+        end = t["quyosh"]
+    elif key == "xufton":
+        end = start + timedelta(hours=7)
+    else:
+        end = t[PN_KEYS[PN_KEYS.index(key) + 1]]
+    return start, end
+
+
+def _pray_register(u, key, day_iso):
+    """Tasdiqlangan namozni yozadi. (bugungi soni, mukofot berilsinmi, ketma-ketlik) qaytaradi."""
+    log = u.setdefault("pray_log", {})
+    lst = log.setdefault(day_iso, [])
+    if key not in lst:
+        lst.append(key)
+    for dk in sorted(log)[:-45]:
+        log.pop(dk, None)
+    rewarded = False
+    last = u.get("pray_last_day")
+    if len(lst) >= PRAYER_MIN_PER_DAY and last != day_iso and (not last or day_iso > last):
+        prev = (date.fromisoformat(day_iso) - timedelta(days=1)).isoformat()
+        u["pray_streak"] = (u.get("pray_streak", 0) + 1) if last == prev else 1
+        u["pray_last_day"] = day_iso
+        rewarded = u["pray_streak"] % PRAYER_STREAK_DAYS == 0
+    return len(lst), rewarded, u.get("pray_streak", 0)
+
+
+def _pray_streak_now(u):
+    """Bugun yoki kecha davom etayotgan bo'lsa ketma-ketlikni, uzilgan bo'lsa 0 qaytaradi."""
+    last = u.get("pray_last_day")
+    if not last:
+        return 0
+    today = datetime.now(TASHKENT_TZ).date()
+    try:
+        gap = (today - date.fromisoformat(last)).days
+    except Exception:
+        return 0
+    return u.get("pray_streak", 0) if gap <= 1 else 0
+
+
+def _pray_grant(u):
+    """Premium'ni PRAYER_REWARD_DAYS kunga beradi (yaxshiroq tarif bo'lsa — uni uzaytiradi, hech qachon pasaytirmaydi)."""
+    now = apk_now()
+    fmt = "%Y-%m-%d %H:%M:%S"
+    cur = get_active_paid_plan(u)
+    if cur and PLAN_RANK.get(cur[0], 0) >= PLAN_RANK[PRAYER_REWARD_PLAN]:
+        u["plan_expire"] = (cur[2] + timedelta(days=PRAYER_REWARD_DAYS)).strftime(fmt)
+        return f"{PLAN_TITLES.get(cur[0], cur[0])} tarifingiz <b>+{PRAYER_REWARD_DAYS} kunga</b> uzaytirildi"
+    exp = now + timedelta(days=PRAYER_REWARD_DAYS)
+    if cur and cur[2] > exp:
+        exp = cur[2]
+    u["plan"], u["plan_start"], u["plan_expire"] = PRAYER_REWARD_PLAN, now.strftime(fmt), exp.strftime(fmt)
+    return f"{PLAN_TITLES[PRAYER_REWARD_PLAN]} tarifi <b>{PRAYER_REWARD_DAYS} kunga BEPUL</b> berildi"
+
+
+def _pq_cancel_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="❌ Bekor qilish", callback_data="pq_cancel")]])
+
+
+@dp.callback_query(F.data.startswith("pq:"))
+async def pq_start_cb(call: types.CallbackQuery, state: FSMContext):
+    try:
+        _, key, ds = call.data.split(":")
+        d = datetime.strptime(ds, "%Y%m%d").date()
+        if key not in PN_KEYS:
+            raise ValueError
+    except Exception:
+        await call.answer("⚠️ Tugma eskirgan.", show_alert=True)
+        return
+    u = get_user_data(call.from_user.id)
+    now = datetime.now(TASHKENT_TZ)
+    try:
+        start, end = _pq_window(key, d, city_of(u))
+    except Exception:
+        await call.answer("⚠️ Namoz vaqtini aniqlab bo'lmadi. Birozdan so'ng urinib ko'ring.", show_alert=True)
+        return
+    if not (start <= now <= end + timedelta(minutes=10)):
+        await call.answer("⌛ Bu namozning vaqti o'tib ketgan. Keyingi namoz vaqtida tugma yana chiqadi.", show_alert=True)
+        return
+    if key in (u.get("pray_log") or {}).get(d.isoformat(), []):
+        await call.answer("✅ Bu namoz allaqachon tasdiqlangan. Alloh qabul qilsin!", show_alert=True)
+        return
+    await state.set_state(PrayerPhotoState.waiting)
+    await state.update_data(pq_key=key, pq_date=d.isoformat(), pq_t=time.time())
+    await call.answer()
+    nm = PRAYER_NAMES[key]
+    await call.message.answer(
+        f"🤲 <b>{nm} namozi — Alloh qabul qilsin!</b>\n\n"
+        "Bilib qo'ying: siz namozni <b>meni emas, Allohni rozi qilish uchun</b> o'qiyapsiz. "
+        "Men faqat eslatib turuvchi yordamchiman — rasm ham sizni tekshirish uchun emas, o'zingiz bilan halol bo'lishingiz uchun.\n\n"
+        "📸 Agar aldamayotgan bo'lsangiz — namozdan so'ng <b>joynamoz ustida</b> turib (yoki joynamozni) rasmga olib, shu yerga yuboring.\n\n"
+        f"🎁 <b>Mukofot:</b> {PRAYER_STREAK_DAYS} kun ketma-ket namoz o'qib, rasm bilan tasdiqlasangiz — sizga "
+        f"<b>{PRAYER_REWARD_DAYS} kunlik ⭐️ Premium</b> beriladi. Namozni to'xtatmasangiz, Premium sizga <b>bepul</b> bo'lib qolaveradi.\n\n"
+        f"⏳ Rasmni {PRAYER_PHOTO_WAIT // 60} daqiqa ichida yuboring.",
+        reply_markup=_pq_cancel_kb(), parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "pq_cancel")
+async def pq_cancel_cb(call: types.CallbackQuery, state: FSMContext):
+    if await state.get_state() == PrayerPhotoState.waiting.state:
+        await state.clear()
+    await call.answer("Bekor qilindi")
+    try:
+        await call.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+
+@dp.message(PrayerPhotoState.waiting, F.photo)
+async def pq_photo(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    key, day_iso = data.get("pq_key"), data.get("pq_date")
+    if not key or not day_iso or time.time() - data.get("pq_t", 0) > PRAYER_PHOTO_WAIT:
+        await state.clear()
+        await message.answer("⌛ Vaqt tugadi. Keyingi namozda «🕌 Namoz o'qishni boshladim» tugmasini qayta bosing.")
+        return
+    if message.forward_origin:
+        await message.answer("⚠️ Boshqadan yo'naltirilgan rasm qabul qilinmaydi. Joynamoz ustida o'zingiz olgan rasmni yuboring 📸")
+        return
+    uid = message.from_user.id
+    u = get_user_data(uid)
+    if key in (u.get("pray_log") or {}).get(day_iso, []):
+        await state.clear()
+        await message.answer("✅ Bu namoz allaqachon tasdiqlangan.")
+        return
+    h = None
+    try:
+        buf = io.BytesIO()
+        await bot.download(message.photo[-1], destination=buf)
+        h = await asyncio.to_thread(_dhash_hex, buf.getvalue())
+    except Exception as e:
+        print("Namoz rasmini yuklashda xato:", repr(e)[:150])
+    if h and _is_dup_hash(h):
+        await message.answer("⚠️ Bu rasm avval yuborilgan. Iltimos, <b>hozir</b> joynamoz ustida yangi rasm oling 📸", parse_mode="HTML")
+        return
+    if h:
+        _pray_hashes.append((h, uid))
+        _pray_save_hashes()
+    await state.clear()
+    n_today, rewarded, streak = _pray_register(u, key, day_iso)
+    gift = _pray_grant(u) if rewarded else None
+    save_db(db)
+    nm = PRAYER_NAMES[key]
+    if gift:
+        await message.answer(
+            f"🎉 <b>Alloh namozlaringizni qabul qilsin!</b>\n━━━━━━━━━━━━━━━\n"
+            f"🕌 {nm} tasdiqlandi.\n🔥 {streak} kun ketma-ket namoz o'qidingiz!\n\n"
+            f"🎁 {gift}.\n\nNamozni to'xtatmasangiz, har {PRAYER_STREAK_DAYS} kunda Premium bepul yangilanib turadi 🤲",
+            parse_mode="HTML")
+    else:
+        cur = _pray_streak_now(u)
+        left = PRAYER_STREAK_DAYS - (cur % PRAYER_STREAK_DAYS if cur % PRAYER_STREAK_DAYS else 0)
+        await message.answer(
+            f"✅ <b>{nm}</b> tasdiqlandi. Alloh qabul qilsin! 🤲\n"
+            f"📅 Bugun: {n_today} ta namoz · 🔥 Ketma-ketlik: {cur} kun\n"
+            f"🎁 Premium'gacha yana {left} kun.", parse_mode="HTML")
+
+
+@dp.message(F.text.in_({"/namozlarim", "/namoz_mukofot"}))
+async def pq_stats(message: types.Message):
+    u = get_user_data(message.from_user.id)
+    today = datetime.now(TASHKENT_TZ).date().isoformat()
+    done = (u.get("pray_log") or {}).get(today, [])
+    cur = _pray_streak_now(u)
+    names = ", ".join(PRAYER_NAMES[k] for k in done) or "hali yo'q"
+    await message.answer(
+        "🕌 <b>Namoz mukofoti</b>\n━━━━━━━━━━━━━━━\n"
+        f"📅 Bugun tasdiqlangan: {names}\n🔥 Ketma-ketlik: {cur} kun\n"
+        f"🎁 {PRAYER_STREAK_DAYS} kun ketma-ket namoz o'qib rasm yuborsangiz — {PRAYER_REWARD_DAYS} kunlik Premium bepul.\n"
+        "Namoz vaqti kirganda eslatma ostidagi «🕌 Namoz o'qishni boshladim» tugmasini bosing.", parse_mode="HTML")
 
 
 async def prayer_refresh_loop():
@@ -5180,6 +5425,41 @@ async def admin_ai_test(message: types.Message, state: FSMContext):
     await message.answer("\n".join(lines))
 
 
+@dp.message(F.text.startswith("/yttest"), F.from_user.id == ADMIN_ID)
+async def admin_yt_test(message: types.Message, state: FSMContext):
+    """Admin: /yttest <youtube havola> — har bir usulni alohida sinab, aniq xatoni ko'rsatadi."""
+    await state.clear()
+    parts = (message.text or "").split(maxsplit=1)
+    url = parts[1].strip() if len(parts) > 1 else "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    try:
+        import yt_dlp
+        ver = yt_dlp.version.__version__
+    except Exception as e:
+        await message.answer(f"yt-dlp yo'q: {e}")
+        return
+    import shutil
+    import tempfile
+    lines = [f"🔎 yt-dlp {ver}", f"🍪 Cookie: {'bor' if _ytdlp_cookiefile() else 'YOQ'}",
+             f"🟢 JS muhit: {'deno' if shutil.which('deno') else ('node' if shutil.which('node') else 'YOQ')}", f"🔗 {url[:80]}", ""]
+    st = await message.answer("⏳ Sinab ko'ryapman…")
+    for name, clients, use_ck in _YT_STRATEGIES:
+        tmp = tempfile.mkdtemp(prefix="yt_")
+        try:
+            extra = {"extractor_args": {"youtube": {"player_client": clients}}} if clients else None
+            path, info = await asyncio.wait_for(asyncio.to_thread(_dl_one, url, "a", tmp, extra, use_ck), timeout=120)
+            lines.append(f"✅ {name}: ishladi ({os.path.getsize(path) // 1024} KB)")
+            break
+        except Exception as e:
+            lines.append(f"❌ {name}: {str(e).strip()[:230]}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        await st.delete()
+    except Exception:
+        pass
+    await message.answer("\n".join(lines)[:4000])
+
+
 DL_URL_RE = re.compile(r"https?://\S+")
 dl_pending = {}
 dl_sem = asyncio.Semaphore(4)
@@ -5225,6 +5505,11 @@ def _ytdlp_cookiefile():
             data = raw.replace("\\n", "\n").encode("utf-8")
         else:
             return None
+        # Windows qator oxirlari (CRLF) va bosh bo'sh joylar cookie faylini buzadi -> tozalaymiz
+        txt = data.decode("utf-8", "ignore").replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff \n\t")
+        if not txt.startswith("# Netscape HTTP Cookie File") and not txt.startswith("# HTTP Cookie File"):
+            txt = "# Netscape HTTP Cookie File\n" + txt
+        data = txt.encode("utf-8")
         with open("cookies.txt", "wb") as f:
             f.write(data)
         _COOKIE_CACHE.update(path="cookies.txt", sig=sig)
@@ -5232,6 +5517,19 @@ def _ytdlp_cookiefile():
     except Exception as e:
         print("Cookie faylini yozib bo'lmadi:", e)
         return None
+
+
+def _cookie_tmp():
+    """yt-dlp cookie faylini yopilganda qayta yozadi (sessiyani buzishi mumkin) — shuning uchun har safar NUSXA beramiz."""
+    import shutil
+    import tempfile
+    cf = _ytdlp_cookiefile()
+    if not cf:
+        return None
+    fd, p = tempfile.mkstemp(prefix="ck_", suffix=".txt")
+    os.close(fd)
+    shutil.copyfile(cf, p)
+    return p
 
 
 _dl_reported = [0.0]
@@ -5293,7 +5591,7 @@ async def update_ytdlp_bg():
         except Exception as e:
             print("JS runtime o'rnatilmadi:", repr(e)[:150])
         try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--no-cache-dir", "--quiet", "yt-dlp[default]"],
+            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--pre", "--no-cache-dir", "--quiet", "yt-dlp[default]"],
                            timeout=180, check=False, capture_output=True)
             for m in [m for m in list(sys.modules) if m == "yt_dlp" or m.startswith("yt_dlp.")]:
                 del sys.modules[m]
@@ -5310,13 +5608,20 @@ def _flat_search(prefix, q, n=10):
     import yt_dlp
     opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
             "socket_timeout": 5, "retries": 0, "extractor_retries": 0}
-    cf = _ytdlp_cookiefile()
+    cf = _cookie_tmp()
     if cf:
         opts["cookiefile"] = cf
     if _env("YTDLP_PROXY"):
         opts["proxy"] = _env("YTDLP_PROXY")
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"{prefix}{n}:{q}", download=False)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"{prefix}{n}:{q}", download=False)
+    finally:
+        if cf:
+            try:
+                os.remove(cf)
+            except OSError:
+                pass
     out = []
     for e in (info or {}).get("entries") or []:
         url = e.get("url") or e.get("webpage_url")
@@ -5496,7 +5801,16 @@ async def music_pick_cb(call: types.CallbackQuery):
 
 _YT_URL_RE = re.compile(r"(?:youtube\.com|youtu\.be|music\.youtube\.com)", re.I)
 _YT_CLIENT_CHAIN = [None, ["mweb", "web_safari"], ["tv", "web_embedded"]]   # cookie bilan ishlaydigan mijozlar
-_NO_RETRY = ("private", "unavailable", "does not pass", "duration", "unsupported url", "copyright", "removed", "age-restricted")
+_NO_RETRY = ("private video", "video unavailable", "this video is unavailable", "does not pass", "unsupported url", "copyright", "has been removed", "terminated")
+# (nom, player_client, cookie ishlatilsinmi). Cookie bilan ishlamaydigan mijozlar (android_vr...) cookie'siz sinab ko'riladi.
+_YT_STRATEGIES = [
+    ("default+cookie", None, True),
+    ("tv,web_safari+cookie", ["tv", "web_safari"], True),
+    ("mweb+cookie", ["mweb"], True),
+    ("android_vr", ["android_vr", "tv_simply"], False),
+    ("web_embedded", ["web_embedded"], False),
+    ("default (cookie'siz)", None, False),
+]
 
 
 def _cobalt_download(url, mode, outdir):
@@ -5529,27 +5843,28 @@ def _cobalt_download(url, mode, outdir):
 
 
 def _dl_sync(target, mode, outdir):
-    """Havola bo'lsa — to'g'ridan-to'g'ri (YouTube bo'lsa bir necha mijoz, keyin Cobalt). Qo'shiq nomi bo'lsa: YouTube, bo'lmasa SoundCloud."""
+    """Havola bo'lsa — to'g'ridan-to'g'ri (YouTube bo'lsa bir necha mijoz/cookie kombinatsiyasi, keyin Cobalt). Qo'shiq nomi bo'lsa: YouTube, bo'lmasa SoundCloud."""
     if not target.startswith("ytsearch1:"):
         if not _YT_URL_RE.search(target):
             return _dl_one(target, mode, outdir)
-        last = None
-        for clients in _YT_CLIENT_CHAIN:
+        errs = []
+        for name, clients, use_ck in _YT_STRATEGIES:
             try:
                 extra = {"extractor_args": {"youtube": {"player_client": clients}}} if clients else None
-                return _dl_one(target, mode, outdir, extra)
+                return _dl_one(target, mode, outdir, extra, use_cookies=use_ck)
             except Exception as e:
-                last = e
-                print("YouTube urinish xatosi:", str(e)[:160])
+                errs.append(f"[{name}] {str(e).strip()[:220]}")
+                print("YouTube urinish xatosi:", errs[-1])
                 if any(k in str(e).lower() for k in _NO_RETRY):
-                    raise
+                    break
         try:
             r = _cobalt_download(target, mode, outdir)
             if r:
                 return r
         except Exception as e:
+            errs.append(f"[cobalt] {str(e)[:150]}")
             print("Cobalt xatosi:", str(e)[:160])
-        raise last
+        raise RuntimeError(" || ".join(errs) or "noma'lum xato")
     q = target.split(":", 1)[1]
     tries = ([("ytsearch1:" + q, {"extractor_args": {"youtube": {"player_client": ["tv", "mweb", "android_vr"]}}})] if _yt_alive() else []) \
         + [("scsearch1:" + q, None)]
@@ -5581,13 +5896,14 @@ class _DlLog:
         self.msgs.append(str(m))
 
 
-def _dl_one(target, mode, outdir, extra=None):
+def _dl_one(target, mode, outdir, extra=None, use_cookies=True):
     import yt_dlp
     from yt_dlp.utils import match_filter_func
     if mode == "v":
-        fmt = "best[ext=mp4][height<=720][filesize<49M]/best[ext=mp4][height<=720]/best[ext=mp4][filesize<49M]/best[ext=mp4]/best"
+        fmt = ("best[ext=mp4][height<=720][filesize<49M]/best[ext=mp4][height<=720]/best[ext=mp4][filesize<49M]/best[ext=mp4]"
+               "/best[height<=720]/best/worst")
     else:
-        fmt = "bestaudio[ext=m4a][filesize<49M]/bestaudio[filesize<49M]/bestaudio/best"
+        fmt = "bestaudio[ext=m4a][filesize<49M]/bestaudio[filesize<49M]/bestaudio/best/worst"
     opts = {
         "format": fmt, "outtmpl": os.path.join(outdir, "%(id)s.%(ext)s"), "quiet": True, "no_warnings": True,
         "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 12, "retries": 1, "extractor_retries": 1,
@@ -5596,19 +5912,26 @@ def _dl_one(target, mode, outdir, extra=None):
         "js_runtimes": {"deno": {}, "node": {}}, "remote_components": ["ejs:github"],   # YouTube "format not available" xatosi uchun
         "match_filter": match_filter_func("duration <? 1500"), "logger": _DlLog(),
     }
-    cf = _ytdlp_cookiefile()
+    cf = _cookie_tmp() if use_cookies else None
     if cf:
         opts["cookiefile"] = cf
     if _env("YTDLP_PROXY"):
         opts["proxy"] = _env("YTDLP_PROXY")
     if extra:
         opts.update(extra)
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(target, download=True)
-        if info and info.get("entries"):
-            info = info["entries"][0]
-        rd = info.get("requested_downloads") or []
-        path = rd[0].get("filepath") if rd else ydl.prepare_filename(info)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=True)
+            if info and info.get("entries"):
+                info = info["entries"][0]
+            rd = info.get("requested_downloads") or []
+            path = rd[0].get("filepath") if rd else ydl.prepare_filename(info)
+    finally:
+        if cf:
+            try:
+                os.remove(cf)
+            except OSError:
+                pass
     if not path or not os.path.exists(path):
         import glob
         files = [f for f in glob.glob(os.path.join(outdir, "*")) if os.path.isfile(f) and not f.endswith((".part", ".ytdl"))]
@@ -5681,16 +6004,18 @@ async def dl_send(chat_id, target, mode, status_msg=None, pre=None):
     except Exception as e:
         msg = str(e).lower()
         print("Yuklashda xato:", str(e)[:300])
-        if time.time() - _dl_reported[0] > 1200:
+        if time.time() - _dl_reported[0] > 120:
             _dl_reported[0] = time.time()
             try:
-                await bot.send_message(ADMIN_ID, f"⚠️ Yuklash xatosi\n{str(target)[:120]}\n\n{str(e)[:600]}\n\n"
-                                       "Instagram/YouTube serverni bloklagan bo'lsa, Render'ga YTDLP_COOKIES_B64 qo'shing.")
+                await bot.send_message(ADMIN_ID, f"⚠️ Yuklash xatosi\n{str(target)[:120]}\n\n{str(e)[:1800]}\n\n"
+                                       "Tashxis: admin /yttest <havola> yuboring. Cookie eskirgan bo'lsa YTDLP_COOKIES_B64 ni yangilang.")
             except Exception:
                 pass
         if ("sign in" in msg or "not a bot" in msg or "login" in msg or "private" in msg or "cookies" in msg
                 or "empty media" in msg or "rate-limit" in msg or "rate limit" in msg or "403" in msg or "429" in msg):
             hint = "Sayt bu havolani yuklashga ruxsat bermadi (yopiq/himoyalangan yoki serverni bloklagan). Admin xabardor qilindi."
+        elif "requested format is not available" in msg or "po token" in msg or "challenge" in msg or "only images" in msg:
+            hint = "YouTube hozir bu videoni serverga bermayapti. Bir ozdan so'ng qayta urinib ko'ring yoki boshqa havola yuboring. Admin xabardor qilindi."
         elif "duration" in msg or "does not pass filter" in msg:
             hint = "Video juda uzun (25 daqiqadan oshmasligi kerak)."
         elif "unsupported url" in msg:
