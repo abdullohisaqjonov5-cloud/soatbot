@@ -1,9 +1,9 @@
-import os
+\import os
 import subprocess
 import sys
 
 _REQ_FALLBACK = [
-    "aiogram>=3.13,<4", "aiohttp>=3.9", "telethon>=1.36", "yt-dlp",
+    "aiogram>=3.13,<4", "aiohttp>=3.9", "telethon>=1.36", "yt-dlp[default]",
     "qrcode[pil]", "Pillow", "python-docx", "edge-tts", "reportlab", "lameenc",
 ]
 
@@ -5262,11 +5262,38 @@ def _yt_mark(err):
         _YT["down_until"] = time.time() + 900
 
 
+def _ensure_js_runtime():
+    """YouTube formatlarini ochish uchun JavaScript muhiti (deno) kerak. Yo'q bo'lsa, ./bin ga yuklab oladi."""
+    import shutil
+    import platform
+    import zipfile
+    import urllib.request
+    if shutil.which("deno") or shutil.which("node"):
+        return
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, "deno")
+    if not os.path.exists(p):
+        arch = "aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "x86_64"
+        zp = os.path.join(d, "deno.zip")
+        urllib.request.urlretrieve(f"https://github.com/denoland/deno/releases/latest/download/deno-{arch}-unknown-linux-gnu.zip", zp)
+        with zipfile.ZipFile(zp) as z:
+            z.extract("deno", d)
+        os.chmod(p, 0o755)
+        os.remove(zp)
+        print("deno o'rnatildi")
+    os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
+
+
 async def update_ytdlp_bg():
     """yt-dlp ni ishga tushganda va har 12 soatda yangilaydi: YouTube/Instagram tez-tez o'zgaradi, eski versiya sekin va xatoli ishlaydi."""
     def work():
         try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--no-cache-dir", "--quiet", "yt-dlp"],
+            _ensure_js_runtime()
+        except Exception as e:
+            print("JS runtime o'rnatilmadi:", repr(e)[:150])
+        try:
+            subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--no-cache-dir", "--quiet", "yt-dlp[default]"],
                            timeout=180, check=False, capture_output=True)
             for m in [m for m in list(sys.modules) if m == "yt_dlp" or m.startswith("yt_dlp.")]:
                 del sys.modules[m]
@@ -5468,7 +5495,7 @@ async def music_pick_cb(call: types.CallbackQuery):
 
 
 _YT_URL_RE = re.compile(r"(?:youtube\.com|youtu\.be|music\.youtube\.com)", re.I)
-_YT_CLIENT_CHAIN = [None, ["tv", "mweb"], ["android_vr", "web_embedded"]]
+_YT_CLIENT_CHAIN = [None, ["mweb", "web_safari"], ["tv", "web_embedded"]]   # cookie bilan ishlaydigan mijozlar
 _NO_RETRY = ("private", "unavailable", "does not pass", "duration", "unsupported url", "copyright", "removed", "age-restricted")
 
 
@@ -5566,6 +5593,7 @@ def _dl_one(target, mode, outdir, extra=None):
         "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 12, "retries": 1, "extractor_retries": 1,
         "fragment_retries": 1, "concurrent_fragment_downloads": 8, "http_chunk_size": 10485760,
         "noprogress": True, "cachedir": "/tmp/yt-dlp-cache",
+        "js_runtimes": {"deno": {}, "node": {}}, "remote_components": ["ejs:github"],   # YouTube "format not available" xatosi uchun
         "match_filter": match_filter_func("duration <? 1500"), "logger": _DlLog(),
     }
     cf = _ytdlp_cookiefile()
