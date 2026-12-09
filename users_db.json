@@ -16,7 +16,8 @@
         "birthday_clock": true,
         "plan_expire": "2026-11-16 17:47:33",
         "clock_bonus_given": true,
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "61297819": {
         "balance": 1009997101,
@@ -166,7 +167,8 @@
         "referrals_count": 0,
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
-        "font_style": "Default"
+        "font_style": "Default",
+        "prayer_notify": false
     },
     "8890237548": {
         "balance": 0,
@@ -235,7 +237,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "7541714714": {
         "balance": 0,
@@ -269,7 +272,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "8910426500": {
         "balance": 0,
@@ -287,7 +291,8 @@
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
         "saved_pubg_id": null,
-        "clock_bonus_given": true
+        "clock_bonus_given": true,
+        "prayer_notify": false
     },
     "6770190868": {
         "balance": 0,
@@ -304,7 +309,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "8725179211": {
         "balance": 0,
@@ -391,7 +397,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "8763238873": {
         "balance": 0,
@@ -442,7 +449,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "7885311111": {
         "balance": 0,
@@ -493,7 +501,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "7477680251": {
         "balance": 0,
@@ -527,7 +536,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "8875201582": {
         "balance": 0,
@@ -544,7 +554,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "7586415992": {
         "balance": 0,
@@ -612,7 +623,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "7107059687": {
         "balance": 0,
@@ -686,7 +698,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8211895433": {
         "balance": 7000,
@@ -833,7 +846,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8690502139": {
         "balance": 0,
@@ -860,7 +874,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8111301231": {
         "balance": 0,
@@ -914,7 +929,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "1179546052": {
         "balance": 0,
@@ -968,7 +984,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8837566076": {
         "balance": 0,
@@ -1078,7 +1095,8 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "prayer_notify": false
     },
     "8518574969": {
         "balance": 0,
