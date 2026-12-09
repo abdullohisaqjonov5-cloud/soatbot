@@ -415,7 +415,10 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "wheel_streak": 1,
+        "wheel_day": "2026-12-09",
+        "apk_xp": 1
     },
     "7497765846": {
         "balance": 0,
