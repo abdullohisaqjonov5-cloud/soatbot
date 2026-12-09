@@ -1430,10 +1430,10 @@ def ensure_online_task(user_id):
     return True
 
 
-ULTRA_STEP_DEFAULT = 1          # Ultra: har 1 soniyada yangilanadi (22:11:01 → 22:11:02 → ...)
+ULTRA_STEP_DEFAULT = 5          # Ultra: har 5 soniyada yangilanadi (22:11:00 → 22:11:05 → 22:11:10 ...)
 ultra_step = {}
 ultra_step_ts = {}
-_ULTRA_SLOW = {1: 2, 2: 3, 3: 5, 5: 10, 10: 15, 15: 30, 30: 60}
+_ULTRA_SLOW = {5: 10, 10: 15, 15: 30, 30: 60}
 
 
 def ultra_cur_step(user_id):
@@ -5142,9 +5142,9 @@ AI_MODEL = _env("GEMINI_MODEL", "gemini-3.8-flash")
 AI_BASE_URL = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
 AI_PROXY = _env("GEMINI_PROXY") or None
 AI_FALLBACK_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash-lite")
-DL_FREE_PER_DAY, DL_PAID_PER_DAY = 5, 30
-AI_FREE_PER_DAY, AI_PAID_PER_DAY = 3, 15
-TR_PER_DAY = 40
+DL_FREE_PER_DAY, DL_PAID_PER_DAY = 110, 110
+AI_FREE_PER_DAY, AI_PAID_PER_DAY = 110, 110
+TR_PER_DAY = 110
 
 
 @dp.message(F.text.startswith("/aitest"), F.from_user.id == ADMIN_ID)
@@ -6501,7 +6501,8 @@ class TtsState(StatesGroup):
 STT_SYSTEM = ("You are a precise speech-to-text transcriber. Transcribe the audio EXACTLY as spoken, word for word, without translating, "
               "summarizing or correcting grammar. Add punctuation and paragraph breaks. Output ONLY the transcript, no comments. "
               "Listen carefully; never skip or invent words; if a word is unclear, choose the most probable word from the context. "
-              "If there is no speech, output exactly: [nutq topilmadi]")
+              "Even if the audio is very short (1-5 seconds), quiet, forwarded or noisy, transcribe whatever words you can hear. "
+              "Only if the audio is completely silent or has no human voice at all, output exactly: [nutq topilmadi]")
 STT_LANGS = {
     "uz": ("🇺🇿 O'zbek", "The speech is in UZBEK (Latin script, plain apostrophe: o', g'). It may contain some Russian or English words — keep them as spoken. "
                        "Do NOT confuse it with Turkish, Kazakh, Azerbaijani or Kyrgyz. Typical Uzbek letters/sounds: o', g', sh, ch, ng, q, x, h."),
@@ -6509,7 +6510,7 @@ STT_LANGS = {
     "en": ("🇬🇧 Ingliz", "The speech is in ENGLISH."),
     "auto": ("🌐 Avto", "Detect the spoken language and transcribe in that same language (Uzbek in Latin script)."),
 }
-STT_FREE_PER_DAY, STT_PAID_PER_DAY, TTS_FREE_PER_DAY, TTS_PAID_PER_DAY = 10, 40, 10, 40
+STT_FREE_PER_DAY, STT_PAID_PER_DAY, TTS_FREE_PER_DAY, TTS_PAID_PER_DAY = 110, 110, 110, 110
 TTS_VOICES = {
     "gk": ("✨ Gemini · Kore (ayol)", "gemini:Kore"), "ga": ("✨ Gemini · Aoede (ayol)", "gemini:Aoede"),
     "gp": ("✨ Gemini · Puck (erkak)", "gemini:Puck"), "gc": ("✨ Gemini · Charon (erkak)", "gemini:Charon"),
@@ -6587,6 +6588,15 @@ async def stt_receive(message: types.Message, state: FSMContext):
         lang = (await state.get_data()).get("lang", "uz")
         out = await ai_complete(STT_SYSTEM + " " + STT_LANGS.get(lang, STT_LANGS["uz"])[1], "Transcribe this audio.",
                                 max_tokens=6000, media=(buf.getvalue(), mime), temp=0.0, prefer_pro=True)
+        if "nutq topilmadi" in out.lower() or not out.strip():
+            # 2-urinish: til avtomatik, tezkor model, "so'z topilmadi" qoidasiz
+            out2 = await ai_complete(
+                "You transcribe short voice messages. The user sent a voice message of a few seconds. Write down exactly the words you hear "
+                "(Uzbek in Latin script, Russian in Cyrillic, English as is). Output ONLY the words, nothing else. "
+                "Never answer 'no speech' unless the recording is totally silent.",
+                "Transcribe this voice message.", max_tokens=1500, media=(buf.getvalue(), mime), temp=0.2, fast=True)
+            if out2.strip() and "nutq topilmadi" not in out2.lower():
+                out = out2
     except Exception as e:
         print("Ovoz→matn xatosi:", e)
         quota_refund(u_data, "stt")
@@ -6780,7 +6790,7 @@ async def ocr_menu(message: types.Message, state: FSMContext):
     await state.set_state(OcrState.waiting)
     await message.answer("📷 <b>RASM → MATN</b>\n━━━━━━━━━━━━━━━\nKitob, hujjat, doska yoki skrinshot rasmini yuboring — undagi yozuvni <b>matn</b> qilib beraman "
                          "(nusxa ko'chirish va tarjima qilish mumkin).\n💡 Rasm tiniq va yorug' bo'lsa, natija aniqroq.\n\n"
-                         "📊 Kuniga: 10 ta (pullik tarifda 40 ta)", reply_markup=cancel_keyboard, parse_mode="HTML")
+                         "📊 Kuniga: 110 ta", reply_markup=cancel_keyboard, parse_mode="HTML")
 
 
 @dp.message(OcrState.waiting)
@@ -6809,7 +6819,7 @@ async def ocr_receive(message: types.Message, state: FSMContext):
         await message.answer("⚠️ Rasm katta (12 MB gacha).")
         return
     u_data = get_user_data(message.from_user.id)
-    ok, _ = day_quota(u_data, "ocr", 40 if is_paid_user(u_data) else 10)
+    ok, _ = day_quota(u_data, "ocr", 110)
     if not ok:
         await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
         return
@@ -8234,7 +8244,7 @@ def tariffs_view(prefix="buy_plan_", changing=False):
         "💰 Narxi: 20,000 so'm / oy\n"
         "✨ Imkoniyatlar:\n"
         "> Premium'ning HAMMA imkoniyati: ✅\n"
-        "> Soat HAR SONIYADA yuradi (22:11:01 → 22:11:02 → 22:11:03…): ✅\n"
+        "> Soat har 5 soniyada yuradi (22:11:00 → 22:11:05 → 22:11:10…): ✅\n"
         "> Telegram cheklov qo'ysa, avtomatik sekinlashib, keyin yana tezlashadi: ✅\n\n"
         "🏆 <b>Haftalik musobaqa:</b> «Firibgarni top» o'yinida TOP-1 ⭐️ Premium, TOP-2 ✨ Plus, "
         "TOP-3…5 ⏰ Standard — 15 kun BEPUL!\n\n"
@@ -8256,7 +8266,7 @@ def tariffs_view(prefix="buy_plan_", changing=False):
                 InlineKeyboardButton(text="✨ Plus", callback_data=f"{prefix}Plus"),
                 InlineKeyboardButton(text="⭐️ Premium", callback_data=f"{prefix}Premium"),
             ],
-            [InlineKeyboardButton(text="💎 Ultra Premium — har soniya yuradigan soat", callback_data=f"{prefix}Ultra")],
+            [InlineKeyboardButton(text="💎 Ultra Premium — soniyali soat", callback_data=f"{prefix}Ultra")],
             [
                 InlineKeyboardButton(text="🔙 Orqaga", callback_data="back_to_tariffs")
                 if changing else
