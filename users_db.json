@@ -382,7 +382,9 @@
         "saved_pubg_id": null,
         "setup_method": "phone",
         "tts_day": "2026-12-09",
-        "tts_n": 1
+        "tts_n": 1,
+        "dl_day": "2026-12-09",
+        "dl_n": 1
     },
     "8543048560": {
         "balance": 0,
