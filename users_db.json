@@ -126,13 +126,7 @@
         "tts_n": 1,
         "stt_day": "2026-12-08",
         "stt_n": 1,
-        "reminders": [
-            {
-                "id": 1,
-                "due": "2026-12-09 11:19:00",
-                "text": "ayangni amini eslat"
-            }
-        ]
+        "reminders": []
     },
     "6273017130": {
         "balance": 0,
