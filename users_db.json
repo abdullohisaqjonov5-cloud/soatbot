@@ -127,7 +127,13 @@
         "tts_n": 2,
         "stt_day": "2026-12-09",
         "stt_n": 3,
-        "reminders": []
+        "reminders": [],
+        "g_season": "2026-W50",
+        "g_pts": 1,
+        "g_pday": "20261209",
+        "g_pday_n": 1,
+        "g_t": 1796834142.3211715,
+        "g_name": "I S A K J O N "
     },
     "6273017130": {
         "balance": 0,
