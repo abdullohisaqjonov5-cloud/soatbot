@@ -4,7 +4,7 @@ import sys
 
 _REQ_FALLBACK = [
     "aiogram>=3.13,<4", "aiohttp>=3.9", "telethon>=1.36", "yt-dlp",
-    "qrcode[pil]", "Pillow", "python-docx", "edge-tts", "reportlab",
+    "qrcode[pil]", "Pillow", "python-docx", "edge-tts", "reportlab", "lameenc",
 ]
 
 
@@ -200,13 +200,14 @@ class SimpleHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_POST(self):
-        if self.path.split("?")[0] == "/api/score":
+        fn = API_ROUTES.get(self.path.split("?")[0])
+        if fn:
             try:
                 n = min(int(self.headers.get("Content-Length", 0)), 4096)
                 body = json.loads(self.rfile.read(n) or b"{}")
             except Exception:
                 body = {}
-            self._api(game_submit, body)
+            self._api(fn, body if isinstance(body, dict) else {})
             return
         self.send_response(404)
         self.end_headers()
@@ -3192,7 +3193,7 @@ async def apkg_award(uid, v, place, plan, days, season):
         await bot.send_message(
             uid,
             f"🏆🎉 <b>TABRIKLAYMIZ!</b> 🎉🏆\n━━━━━━━━━━━━━━━\n"
-            f"«Stack» o'yinining haftalik musobaqasida {medal} <b>{place}-o'rin</b> — <b>{v.get('g_best', 0)} ball</b>!\n\n"
+            f"Shaxmat/Shashka haftalik musobaqasida {medal} <b>{place}-o'rin</b> — <b>{v.get('g_pts', 0)} ball</b>!\n\n"
             f"🎁 {gift}.\n\nKeyingi haftada ham qatnashing — yana yutib oling! 🚀",
             parse_mode="HTML")
     except Exception as e:
@@ -3205,8 +3206,8 @@ async def apkg_finalize():
     if prev in _apkg_final_done:
         return
     rows = [(uid, v) for uid, v in list(db.items())
-            if isinstance(v, dict) and v.get("g_season") == prev and v.get("g_best", 0) >= APKG_MIN_XP]
-    rows.sort(key=lambda x: (-x[1].get("g_best", 0), x[1].get("g_t", 0)))
+            if isinstance(v, dict) and v.get("g_season") == prev and v.get("g_pts", 0) >= APKG_MIN_XP]
+    rows.sort(key=lambda x: (-x[1].get("g_pts", 0), x[1].get("g_t", 0)))
     for place, (uid, v) in enumerate(rows[:5], start=1):
         if v.get("apk_prize_season") == prev:
             continue
@@ -3240,14 +3241,36 @@ def _verify_init(init_data):
         return None
 
 
+def _add_points(uid, pts, name=None):
+    """Haftalik ballga qo'shadi (kunlik chegara bilan). Haqiqatda qo'shilgan ballni qaytaradi."""
+    if pts <= 0:
+        return 0
+    u = get_user_data(uid)
+    sid, today = season_id(), apk_now().strftime("%Y%m%d")
+    if u.get("g_season") != sid:
+        u["g_season"], u["g_pts"] = sid, 0
+    if u.get("g_pday") != today:
+        u["g_pday"], u["g_pday_n"] = today, 0
+    pts = max(0, min(pts, GAME_DAILY_CAP - u.get("g_pday_n", 0)))
+    if not pts:
+        return 0
+    u["g_pday_n"] += pts
+    u["g_pts"] = u.get("g_pts", 0) + pts
+    u["g_t"] = time.time()
+    if name:
+        u["g_name"] = name[:14]
+    save_db(db)
+    return pts
+
+
 def _game_board(uid=None):
     sid = season_id()
-    rows = [(k, v) for k, v in db.items() if isinstance(v, dict) and v.get("g_season") == sid and v.get("g_best", 0) > 0]
-    rows.sort(key=lambda x: (-x[1].get("g_best", 0), x[1].get("g_t", 0)))
-    top = [{"name": v.get("g_name") or ("…" + str(k)[-4:]), "score": v["g_best"], "me": str(k) == str(uid)} for k, v in rows[:5]]
+    rows = [(k, v) for k, v in db.items() if isinstance(v, dict) and v.get("g_season") == sid and v.get("g_pts", 0) > 0]
+    rows.sort(key=lambda x: (-x[1].get("g_pts", 0), x[1].get("g_t", 0)))
+    top = [{"name": v.get("g_name") or ("…" + str(k)[-4:]), "score": v["g_pts"], "me": str(k) == str(uid)} for k, v in rows[:5]]
     pos = next((i + 1 for i, (k, _) in enumerate(rows) if str(k) == str(uid)), None)
     me = db.get(str(uid), {}) if uid else {}
-    return {"top": top, "rank": pos, "best": me.get("g_best", 0) if me.get("g_season") == sid else 0,
+    return {"top": top, "rank": pos, "best": me.get("g_pts", 0) if me.get("g_season") == sid else 0,
             "left": season_left_text(), "min": APKG_MIN_XP}
 
 
@@ -3256,30 +3279,168 @@ async def game_top(init_data):
     return {"ok": bool(user), **_game_board(user["id"] if user else None)}
 
 
-async def game_submit(body):
-    user = _verify_init(body.get("initData", ""))
+GAME_BOT_PTS = {1: 1, 2: 2, 3: 4, 4: 7}
+GAME_WIN_PTS, GAME_DRAW_PTS, GAME_DAILY_CAP = 8, 3, 40
+PVP_TC = {"3+0": (180000, 0), "5+0": (300000, 0), "10+0": (600000, 0), "15+10": (900000, 10000)}
+PVP_ROOMS, BOT_GAMES, PVP_PAIR = {}, {}, {}
+
+
+def _auth(body):
+    return _verify_init(body.get("initData", ""))
+
+
+async def bot_start(body):
+    user = _auth(body)
     if not user:
         return {"ok": False, "error": "auth"}
+    now = time.time()
+    for k in [k for k, v in BOT_GAMES.items() if now - v[1] > 7200]:
+        del BOT_GAMES[k]
+    import secrets
+    gid = secrets.token_hex(6)
+    BOT_GAMES[gid] = [user["id"], now, False]
+    return {"ok": True, "gid": gid}
+
+
+async def bot_finish(body):
+    user = _auth(body)
+    g = BOT_GAMES.get(str(body.get("gid", "")))
+    if not user or not g or g[0] != user["id"] or g[2]:
+        return {"ok": False, "error": "auth"}
     try:
-        score, ms = int(body.get("score", 0)), int(body.get("ms", 0))
+        level, plies = int(body.get("level", 1)), int(body.get("plies", 0))
     except Exception:
         return {"ok": False, "error": "bad"}
-    if score < 0 or score > 300 or ms < score * 380:
-        return {"ok": False, "error": "rejected"}
-    u = get_user_data(user["id"])
-    now = time.time()
-    if now - u.get("g_last", 0) < 5:
-        return {"ok": False, "error": "fast"}
-    u["g_last"] = now
-    sid = season_id()
-    if u.get("g_season") != sid:
-        u["g_season"], u["g_best"] = sid, 0
-    u["g_name"] = (user.get("first_name") or "O'yinchi")[:14]
-    u["g_games"] = u.get("g_games", 0) + 1
-    if score > u.get("g_best", 0):
-        u["g_best"], u["g_t"] = score, now
-    save_db(db)
-    return {"ok": True, **_game_board(user["id"])}
+    g[2] = True
+    res = body.get("result")
+    if time.time() - g[1] < 45 or plies < 10 or level not in GAME_BOT_PTS:
+        return {"ok": False, "error": "short"}
+    pts = GAME_BOT_PTS[level] if res == "win" else (GAME_BOT_PTS[level] // 2 if res == "draw" else 0)
+    got = _add_points(user["id"], pts, user.get("first_name") or "O'yinchi")
+    return {"ok": True, "pts": got, **_game_board(user["id"])}
+
+
+def _view(r, uid):
+    clock = dict(r["clock"])
+    if r["status"] == "play":
+        clock[r["turn"]] = max(0, clock[r["turn"]] - (time.time() * 1000 - r["t_last"]))
+    col = "w" if r["w"] == uid else ("b" if r["b"] == uid else None)
+    return {"ok": True, "room": r["id"], "status": r["status"], "color": col, "turn": r["turn"], "moves": r["moves"],
+            "clock": clock, "names": r["names"], "result": r["result"], "reason": r["reason"], "game": r["game"],
+            "mypts": r["pts"].get(str(uid), 0)}
+
+
+def _room_end(r, winner, reason):
+    if r["status"] == "end":
+        return
+    r["status"], r["result"], r["reason"], r["end_t"] = "end", winner, reason, time.time()
+    if len(r["moves"]) < 8 or not r["w"] or not r["b"]:
+        return
+    key = (tuple(sorted((r["w"], r["b"]))), apk_now().strftime("%Y%m%d"))
+    PVP_PAIR[key] = PVP_PAIR.get(key, 0) + 1
+    if PVP_PAIR[key] > 3:
+        return
+    for col in "wb":
+        pts = GAME_DRAW_PTS if winner == "draw" else (GAME_WIN_PTS if winner == col else 0)
+        if pts:
+            r["pts"][str(r[col])] = _add_points(r[col], pts, r["names"].get(col))
+
+
+def _room_tick(r):
+    if r["status"] == "play" and r["clock"][r["turn"]] - (time.time() * 1000 - r["t_last"]) <= 0:
+        _room_end(r, "b" if r["turn"] == "w" else "w", "timeout")
+
+
+async def pvp_find(body):
+    import random
+    user = _auth(body)
+    game, tc = body.get("game"), body.get("tc")
+    if not user or game not in ("chess", "dr") or tc not in PVP_TC:
+        return {"ok": False, "error": "auth"}
+    uid, now = user["id"], time.time()
+    name = (user.get("first_name") or "O'yinchi")[:14]
+    for k in [k for k, r in PVP_ROOMS.items() if now - r["created"] > 14400 or (r["status"] == "wait" and now - max(r["seen"].values() or [0]) > 30)]:
+        del PVP_ROOMS[k]
+    for r in PVP_ROOMS.values():
+        if uid in (r["w"], r["b"]) and r["status"] in ("wait", "play"):
+            _room_tick(r)
+            if r["status"] in ("wait", "play"):
+                r["seen"][uid] = now
+                return _view(r, uid)
+    for r in PVP_ROOMS.values():
+        if (r["status"] == "wait" and r["game"] == game and r["tc"] == tc and uid not in (r["w"], r["b"])
+                and now - r["seen"].get(r["creator"], 0) < 8):
+            slot = "b" if r["w"] else "w"
+            r[slot], r["names"][slot], r["status"], r["t_last"] = uid, name, "play", now * 1000
+            r["seen"][uid] = now
+            return _view(r, uid)
+    import secrets
+    col = random.choice("wb")
+    base, inc = PVP_TC[tc]
+    rid = secrets.token_hex(5)
+    PVP_ROOMS[rid] = {"id": rid, "game": game, "tc": tc, "w": uid if col == "w" else None, "b": uid if col == "b" else None,
+                      "names": {col: name}, "moves": [], "turn": "w", "clock": {"w": base, "b": base}, "inc": inc,
+                      "t_last": now * 1000, "status": "wait", "result": None, "reason": None, "created": now,
+                      "creator": uid, "seen": {uid: now}, "pts": {}}
+    return _view(PVP_ROOMS[rid], uid)
+
+
+async def pvp_state(body):
+    user, r = _auth(body), PVP_ROOMS.get(str(body.get("room", "")))
+    if not user or not r or user["id"] not in (r["w"], r["b"]):
+        return {"ok": False, "error": "room"}
+    r["seen"][user["id"]] = time.time()
+    _room_tick(r)
+    return _view(r, user["id"])
+
+
+async def pvp_move(body):
+    user, r = _auth(body), PVP_ROOMS.get(str(body.get("room", "")))
+    if not user or not r or user["id"] not in (r["w"], r["b"]):
+        return {"ok": False, "error": "room"}
+    uid = user["id"]
+    _room_tick(r)
+    col = "w" if r["w"] == uid else "b"
+    mv = body.get("move")
+    if r["status"] != "play" or col != r["turn"] or not isinstance(mv, list) or len(json.dumps(mv)) > 800:
+        return {**_view(r, uid), "ok": r["status"] == "end", "error": "turn"}
+    now = time.time() * 1000
+    r["clock"][col] = r["clock"][col] - (now - r["t_last"]) + r["inc"]
+    r["t_last"] = now
+    r["moves"].append(mv)
+    r["turn"] = "b" if col == "w" else "w"
+    return _view(r, uid)
+
+
+async def pvp_end(body):
+    user, r = _auth(body), PVP_ROOMS.get(str(body.get("room", "")))
+    if not user or not r or user["id"] not in (r["w"], r["b"]):
+        return {"ok": False, "error": "room"}
+    uid = user["id"]
+    col = "w" if r["w"] == uid else "b"
+    other, res = ("b" if col == "w" else "w"), body.get("result")
+    _room_tick(r)
+    if r["status"] == "play":
+        if res == "resign":
+            _room_end(r, other, "resign")
+        elif res == "mate" and r["turn"] != col and r["moves"]:
+            _room_end(r, col, "mate")
+        elif res == "draw" and r["turn"] != col and r["moves"]:
+            _room_end(r, "draw", "draw")
+        elif res == "cheat":
+            _room_end(r, col, "cheat")
+    return _view(r, uid)
+
+
+async def pvp_cancel(body):
+    user, r = _auth(body), PVP_ROOMS.get(str(body.get("room", "")))
+    if user and r and r["status"] == "wait" and r["creator"] == user["id"]:
+        del PVP_ROOMS[r["id"]]
+    return {"ok": True}
+
+
+API_ROUTES = {"/api/bot/start": bot_start, "/api/bot/finish": bot_finish, "/api/pvp/find": pvp_find, "/api/pvp/state": pvp_state,
+              "/api/pvp/move": pvp_move, "/api/pvp/end": pvp_end, "/api/pvp/cancel": pvp_cancel}
 
 
 @dp.callback_query(F.data == "apkg_top")
@@ -4357,7 +4518,7 @@ async def bot_tag():
 
 HUB_TEXT = (
     "🎁 <b>QIZIQARLI BO'LIM</b> 🎁\n━━━━━━━━━━━━━━━\n"
-    "🎮 <b>O'yinlar:</b> Shaxmat ♟ · Shashka ⚪ · Stack 🧱 · Omad g'ildiragi 🎡\n"
+    "🎮 <b>O'yinlar:</b> Shaxmat ♟ · Shashka ⚪ · Omad g'ildiragi 🎡\n"
     "🎵 <b>Musiqa va yuklash:</b> qo'shiq topish (nomi yoki ovozi bilan) · video/audio yuklash\n"
     "🧰 <b>Foydali:</b> QR kod 🔳 · Tarjimon 🌐 · Referat/Esse ✍️ · Qog'ozga yozish 📝 (printerga tayyor)\n"
     "🛡 <b>Xavfsizlik:</b> APK qo'riqchi · Tekshirish\n"
@@ -4885,6 +5046,145 @@ def _ytdlp_cookiefile():
 _dl_reported = [0.0]
 
 
+_AD_RE = re.compile(r"[\(\[]?\s*(?:https?://)?(?:www\.)?[\w-]+\.(?:net|com|ru|org|uz|me|fm|info|biz|su|tv|cc|io|xyz)\b[^\s)\]]*\s*[\)\]]?", re.I)
+
+
+def clean_title(t):
+    """Sarlavhadagi sayt reklamalari (zaycev.net kabi) va ortiqcha belgilarni olib tashlaydi."""
+    t = _AD_RE.sub(" ", t or "")
+    t = re.sub(r"\s*(?:\.{2,}|…)\s*$", "", t)
+    t = re.sub(r"\s+", " ", t).strip(" -–—|•·")
+    return t or "Qo'shiq"
+
+
+def _flat_search(prefix, q, n=10):
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": True, "skip_download": True,
+            "socket_timeout": 8, "retries": 0, "extractor_retries": 0}
+    cf = _ytdlp_cookiefile()
+    if cf:
+        opts["cookiefile"] = cf
+    if _env("YTDLP_PROXY"):
+        opts["proxy"] = _env("YTDLP_PROXY")
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"{prefix}{n}:{q}", download=False)
+    out = []
+    for e in (info or {}).get("entries") or []:
+        url = e.get("url") or e.get("webpage_url")
+        if url and not url.startswith("http") and e.get("id"):
+            url = "https://www.youtube.com/watch?v=" + e["id"]
+        if not url:
+            continue
+        out.append({"title": clean_title(e.get("title")), "dur": int(e.get("duration") or 0), "url": url, "src": prefix})
+    return out
+
+
+async def music_search(q):
+    """YouTube va SoundCloud'dan parallel qidiradi (eng ko'pi bilan 12 soniya), natijalarni aralashtiradi."""
+    tasks = [asyncio.wait_for(asyncio.to_thread(_flat_search, p, q, 10), 12) for p in ("ytsearch", "scsearch")]
+    res = await asyncio.gather(*tasks, return_exceptions=True)
+    lists = []
+    for r in res:
+        if isinstance(r, Exception):
+            print("Qidiruv xatosi:", repr(r)[:160])
+        elif r:
+            lists.append(r)
+    out, seen = [], set()
+    for i in range(10):
+        for lst in lists:
+            if i < len(lst) and lst[i]["url"] not in seen:
+                seen.add(lst[i]["url"])
+                out.append(lst[i])
+    return out[:20]
+
+
+music_results = {}
+
+
+def _mm(sec):
+    return f"{sec // 60}:{sec % 60:02d}" if sec else ""
+
+
+def music_view(uid):
+    d = music_results[uid]
+    items, page = d["items"], d["page"]
+    chunk = items[page * 10:(page + 1) * 10]
+    lines = [f"🔍 <code>{esc(d['q'][:80])}</code>", ""]
+    for i, it in enumerate(chunk, 1):
+        lines.append(f"<b>{i}.</b> {esc(it['title'][:70])}  <b>{_mm(it['dur'])}</b>")
+    nums = [InlineKeyboardButton(text=str(i), callback_data=f"ms:{page * 10 + i - 1}") for i in range(1, len(chunk) + 1)]
+    rows = [nums[i:i + 5] for i in range(0, len(nums), 5)]
+    nav = [InlineKeyboardButton(text="⬅️", callback_data="msp:-1"), InlineKeyboardButton(text="❌", callback_data="msx"),
+           InlineKeyboardButton(text="➡️", callback_data="msp:1")]
+    rows.append(nav)
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def music_show_list(message, text, st=None):
+    """Qo'shiq nomi bo'yicha 10 ta natija ro'yxati (raqamli tugmalar bilan)."""
+    uid = message.from_user.id
+    try:
+        items = await music_search(text[:120])
+    except Exception as e:
+        print("music_search:", repr(e)[:200])
+        items = []
+    if st:
+        try:
+            await st.delete()
+        except Exception:
+            pass
+    if not items:
+        u_data = get_user_data(uid)
+        quota_refund(u_data, "dl")
+        await message.answer("😕 Hech narsa topilmadi. Boshqacha yozib ko'ring (artist + qo'shiq nomi).")
+        return
+    music_results[uid] = {"q": text, "items": items, "page": 0}
+    t, kb = music_view(uid)
+    await message.answer(t, reply_markup=kb, parse_mode="HTML")
+
+
+@dp.callback_query(F.data.startswith("msp:"))
+async def music_page_cb(call: types.CallbackQuery):
+    d = music_results.get(call.from_user.id)
+    if not d:
+        await call.answer("Ro'yxat eskirdi, qayta qidiring.", show_alert=True)
+        return
+    pages = max(1, (len(d["items"]) + 9) // 10)
+    d["page"] = (d["page"] + int(call.data.split(":")[1])) % pages
+    t, kb = music_view(call.from_user.id)
+    await call.answer()
+    try:
+        await call.message.edit_text(t, reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data == "msx")
+async def music_close_cb(call: types.CallbackQuery):
+    music_results.pop(call.from_user.id, None)
+    await call.answer()
+    try:
+        await call.message.delete()
+    except Exception:
+        pass
+
+
+@dp.callback_query(F.data.startswith("ms:"))
+async def music_pick_cb(call: types.CallbackQuery):
+    d = music_results.get(call.from_user.id)
+    try:
+        it = d["items"][int(call.data.split(":")[1])]
+    except Exception:
+        await call.answer("Ro'yxat eskirdi, qayta qidiring.", show_alert=True)
+        return
+    await call.answer("⏳ Yuklanmoqda…")
+    st = await call.message.answer(f"⏳ «{esc(it['title'][:50])}» yuklanmoqda…", parse_mode="HTML")
+    ok = await dl_send(call.message.chat.id, it["url"], "a", st)
+    if not ok and it["src"] == "ytsearch":
+        st = await call.message.answer("🔁 Boshqa manbadan urinib ko'ryapman…")
+        await dl_send(call.message.chat.id, "ytsearch1:" + it["title"], "a", st)
+
+
 def _dl_sync(target, mode, outdir):
     """Havola bo'lsa — to'g'ridan-to'g'ri. Qo'shiq nomi bo'lsa: YouTube (bir necha mijoz), bo'lmasa SoundCloud."""
     if not target.startswith("ytsearch1:"):
@@ -4917,6 +5217,8 @@ def _dl_one(target, mode, outdir, extra=None):
     cf = _ytdlp_cookiefile()
     if cf:
         opts["cookiefile"] = cf
+    if _env("YTDLP_PROXY"):
+        opts["proxy"] = _env("YTDLP_PROXY")
     if extra:
         opts.update(extra)
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -4942,7 +5244,7 @@ async def dl_send(chat_id, target, mode, status_msg=None):
         if os.path.getsize(path) > 49.5 * 1024 * 1024:
             await bot.send_message(chat_id, "⚠️ Fayl 50 MB dan katta — Telegram bot orqali yuborishga ruxsat bermaydi.")
             return False
-        title = (info.get("title") or "Fayl")[:150]
+        title = clean_title(info.get("title") or "Fayl")[:150]
         ad = f"\n\n⬇️ {tag} orqali yuklandi" if tag else ""
         f = types.FSInputFile(path)
         if mode == "v":
@@ -4953,7 +5255,7 @@ async def dl_send(chat_id, target, mode, status_msg=None):
         else:
             ad = f"\n\n🎧 {tag} orqali topildi va yuklandi" if tag else ""
             try:
-                await bot.send_audio(chat_id, f, title=title, performer=(info.get("uploader") or "")[:60],
+                await bot.send_audio(chat_id, f, title=title, performer=("" if " - " in title else (info.get("artist") or "")[:60]),
                                      duration=int(info.get("duration") or 0) or None, caption=f"🎵 {esc(title)}{ad}", parse_mode="HTML")
             except Exception:
                 await bot.send_document(chat_id, types.FSInputFile(path), caption=f"🎵 {esc(title)}{ad}", parse_mode="HTML")
@@ -5032,7 +5334,7 @@ async def dl_receive(message: types.Message, state: FSMContext):
         await message.answer("⏳ Bugungi yuklash limiti tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
         return
     st = await message.answer(f"🔎 «{esc(text[:60])}» qidirilmoqda…", parse_mode="HTML")
-    await dl_send(message.chat.id, f"ytsearch1:{text[:120]}", "a", st)
+    await music_show_list(message, text, st)
 
 
 @dp.callback_query(F.data.in_({"dl:v", "dl:a"}))
@@ -5191,7 +5493,7 @@ async def music_receive(message: types.Message, state: FSMContext):
         await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
         return
     st = await message.answer(f"🔎 «{esc(text[:60])}» qidirilmoqda…", parse_mode="HTML")
-    await dl_send(message.chat.id, f"ytsearch1:{text[:120]}", "a", st)
+    await music_show_list(message, text, st)
 
 
 class QrState(StatesGroup):
@@ -5406,7 +5708,7 @@ async def _discover_models(s):
     found = []
     for m in data.get("models") or []:
         name = str(m.get("name", "")).replace("models/", "")
-        mt = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-flash(-lite)?", name)
+        mt = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-(?:flash|pro)(-lite)?", name)
         if mt and "generateContent" in (m.get("supportedGenerationMethods") or []):
             found.append((-float(mt.group(1)), 1 if mt.group(2) else 0, name))
     found.sort()
@@ -5417,7 +5719,7 @@ async def _discover_models(s):
     return names
 
 
-async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False, temp=None):
+async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False, temp=None, prefer_pro=False):
     """Gemini'dan javob oladi. Xatoda GeminiError (kind bilan) tashlaydi. Kvota/model xatosida keyingi modelga o'tadi."""
     if not AI_KEY:
         raise GeminiError("no_key")
@@ -5433,7 +5735,11 @@ async def ai_complete(system, user, max_tokens=2500, media=None, json_mode=False
     async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as s:
         avail = await _discover_models(s)
         if avail:
-            models = ([AI_MODEL] if AI_MODEL in avail else []) + [m for m in avail if m != AI_MODEL]
+            base = [m for m in avail if "pro" not in m]
+            pros = [m for m in avail if "pro" in m]
+            models = ([AI_MODEL] if AI_MODEL in base else []) + [m for m in base if m != AI_MODEL]
+            if prefer_pro:
+                models = pros[:2] + models
         for model in models:
             try:
                 return await _gemini_one(s, model, system, parts_in, max_tokens, json_mode, temp)
@@ -5765,6 +6071,7 @@ class TtsState(StatesGroup):
 
 STT_SYSTEM = ("You are a precise speech-to-text transcriber. Transcribe the audio EXACTLY as spoken, word for word, without translating, "
               "summarizing or correcting grammar. Add punctuation and paragraph breaks. Output ONLY the transcript, no comments. "
+              "Listen carefully; never skip or invent words; if a word is unclear, choose the most probable word from the context. "
               "If there is no speech, output exactly: [nutq topilmadi]")
 STT_LANGS = {
     "uz": ("🇺🇿 O'zbek", "The speech is in UZBEK (Latin script, plain apostrophe: o', g'). It may contain some Russian or English words — keep them as spoken. "
@@ -5775,6 +6082,8 @@ STT_LANGS = {
 }
 STT_FREE_PER_DAY, STT_PAID_PER_DAY, TTS_FREE_PER_DAY, TTS_PAID_PER_DAY = 10, 40, 10, 40
 TTS_VOICES = {
+    "gk": ("✨ Gemini · Kore (ayol)", "gemini:Kore"), "ga": ("✨ Gemini · Aoede (ayol)", "gemini:Aoede"),
+    "gp": ("✨ Gemini · Puck (erkak)", "gemini:Puck"), "gc": ("✨ Gemini · Charon (erkak)", "gemini:Charon"),
     "uf": ("🇺🇿 Madina (ayol)", "uz-UZ-MadinaNeural"), "um": ("🇺🇿 Sardor (erkak)", "uz-UZ-SardorNeural"),
     "rf": ("🇷🇺 Svetlana", "ru-RU-SvetlanaNeural"), "rm": ("🇷🇺 Dmitriy", "ru-RU-DmitryNeural"),
     "ef": ("🇬🇧 Aria", "en-US-AriaNeural"), "em": ("🇬🇧 Guy", "en-US-GuyNeural"),
@@ -5848,7 +6157,7 @@ async def stt_receive(message: types.Message, state: FSMContext):
         await bot.download(media, destination=buf)
         lang = (await state.get_data()).get("lang", "uz")
         out = await ai_complete(STT_SYSTEM + " " + STT_LANGS.get(lang, STT_LANGS["uz"])[1], "Transcribe this audio.",
-                                max_tokens=6000, media=(buf.getvalue(), mime), temp=0.0)
+                                max_tokens=6000, media=(buf.getvalue(), mime), temp=0.0, prefer_pro=True)
     except Exception as e:
         print("Ovoz→matn xatosi:", e)
         quota_refund(u_data, "stt")
@@ -5880,6 +6189,7 @@ def tts_voice_kb():
 async def tts_menu(message: types.Message, state: FSMContext):
     await state.clear()
     await message.answer("🔊 <b>MATN → OVOZ</b>\n━━━━━━━━━━━━━━━\nQaysi ovozda o'qiyin? 👇\n\n"
+                         "✨ <b>Gemini</b> — eng tabiiy, o'zbekchani yaxshi o'qiydi (tavsiya)\n🇺🇿 Madina/Sardor — Microsoft ovozlari\n\n"
                          f"📊 Kuniga: {TTS_FREE_PER_DAY} ta (pullik tarifda {TTS_PAID_PER_DAY} ta) · 1500 belgigacha",
                          reply_markup=tts_voice_kb(), parse_mode="HTML")
 
@@ -5897,7 +6207,71 @@ async def tts_voice_cb(call: types.CallbackQuery, state: FSMContext):
                               reply_markup=cancel_keyboard, parse_mode="HTML")
 
 
+async def gemini_tts(text, voice_name):
+    """Gemini 3.8 TTS: o'zbek tilini o'zi aniqlaydi. WAV bayt qaytaradi."""
+    if not AI_KEY:
+        raise RuntimeError("Gemini kaliti yo'q")
+    url = f"{AI_BASE_URL}/v1beta/models/gemini-3.8-flash-tts:generateContent"
+
+    def payload(meta):
+        part = {"text": text}
+        if meta:
+            part["speech_metadata"] = {"speaker": "Diktor", "style": "Natural, fluent, warm native Uzbek speech with correct stress, clear pronunciation and natural pauses"}
+        return {"contents": [{"parts": [part]}], "generationConfig": {"responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}}}}
+    async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=120)) as s:
+        for meta in (True, False):
+            async with s.post(url, json=payload(meta), headers={"x-goog-api-key": AI_KEY}, proxy=AI_PROXY) as r:
+                status, raw = r.status, await r.text()
+            if status == 200:
+                break
+            if status == 400 and meta:
+                continue
+            raise RuntimeError(f"Gemini TTS {status}: {raw[:200]}")
+    part = json.loads(raw)["candidates"][0]["content"]["parts"][0]
+    inl = part.get("inlineData") or part.get("inline_data")
+    audio = base64.b64decode(inl["data"])
+    mime = (inl.get("mimeType") or inl.get("mime_type") or "").lower()
+    if audio[:4] != b"RIFF":
+        import wave
+        bio = io.BytesIO()
+        with wave.open(bio, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(int(re.search(r"rate=(\d+)", mime).group(1)) if "rate=" in mime else 24000)
+            w.writeframes(audio)
+        audio = bio.getvalue()
+    return audio
+
+
+async def wav_to_mp3(wav):
+    await _ensure_pkg("lameenc")
+
+    def enc():
+        import wave
+        import lameenc
+        w = wave.open(io.BytesIO(wav))
+        e = lameenc.Encoder()
+        e.set_bit_rate(96)
+        e.set_in_sample_rate(w.getframerate())
+        e.set_channels(w.getnchannels())
+        e.set_quality(2)
+        return bytes(e.encode(w.readframes(w.getnframes())) + e.flush())
+    return await asyncio.to_thread(enc)
+
+
 async def tts_synth(text, voice):
+    if voice.startswith("gemini:"):
+        wav = await gemini_tts(text, voice.split(":", 1)[1])
+        try:
+            return await wav_to_mp3(wav), "mp3"
+        except Exception as e:
+            print("MP3 ga o'girib bo'lmadi, WAV yuboriladi:", repr(e)[:200])
+            return wav, "wav"
+    return await _edge_synth(text, voice), "mp3"
+
+
+async def _edge_synth(text, voice):
     try:
         import edge_tts
     except ImportError:
@@ -5931,7 +6305,7 @@ async def tts_receive(message: types.Message, state: FSMContext):
     if not ok:
         await message.answer("⏳ Bugungi limit tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
         return
-    key = (await state.get_data()).get("voice", "uf")
+    key = (await state.get_data()).get("voice", "gk")
     clean = re.sub(r"https?://\S+", " ", text)
     for a in ("ʻ", "ʼ", "’", "‘", "`"):
         clean = clean.replace(a, "'")
@@ -5952,6 +6326,10 @@ async def tts_receive(message: types.Message, state: FSMContext):
     except Exception:
         pass
     cap = f"🔊 {tag} orqali ovozga aylantirildi".strip()
+    audio, ext = audio
+    if ext == "wav":
+        await message.answer_document(BufferedInputFile(audio, "ovoz.wav"), caption=cap)
+        return
     try:
         await message.answer_voice(BufferedInputFile(audio, "ovoz.mp3"), caption=cap)
     except Exception:
@@ -6214,7 +6592,7 @@ WHEEL_TIPS = [
     "🕌 Namoz vaqtlari ertalabki Brifingda ham keladi — «Brifing ☀️» ni yoqing.",
     "🔳 Wi-Fi parolini QR kod qilib mehmonlarga ko'rsating — «QR kod 🔳».",
     "⏰ Muhim ishni unutmaslik uchun «Eslatma ⏰» dan foydalaning.",
-    "🧱 «Stack» o'yinida haftalik TOP-5 ga kirib, bepul tarif yuting (Qiziqarli bo'lim)!",
+    "♟ Shaxmat va Shashka (Qiziqarli bo'lim) haftalik TOP-5 ga kirib, bepul tarif yuting!",
 ]
 WHEEL_PRIZES = [
     (26, "🙂 Bugun g'ildirak jim turdi… ertaga omad kulib boqadi!", None),
