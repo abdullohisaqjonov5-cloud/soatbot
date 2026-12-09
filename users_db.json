@@ -68,8 +68,8 @@
         "biz_tag_set": true
     },
     "8488328091": {
-        "balance": 77000,
-        "plan": "Ultra",
+        "balance": 64000,
+        "plan": "Premium",
         "joined_date": "2026-09-07 14:29:20",
         "clock_active": true,
         "nick_clock": true,
@@ -78,7 +78,7 @@
         "referrals_count": 0,
         "bio_type": "namoz",
         "birthday_date": "12-03",
-        "plan_expire": "2027-01-07 22:49:53",
+        "plan_expire": "2027-01-08 16:38:26",
         "font_style": "Double Struck",
         "clock_bonus_given": true,
         "used_promos": [
@@ -99,7 +99,7 @@
         "autoreply_text": "Assalomu alaykum men mk daman about 13.30 larda kelamanda  (him/her)😉",
         "autoreply_active": false,
         "autoreply_mode": "open",
-        "plan_start": "2026-12-08 22:49:53",
+        "plan_start": "2026-12-09 16:38:26",
         "tg_session": "1ApWapzMBu3VMT6kqUzDF75aJ7tN9XuOP5B0o7M24Q1aZFPgrlN3bJXg871Lar72-D7SM2ZJIN8ndJhD5bvHBNPirxe5uJ6xCY2QpvrVAR7T53Uz76UHGO1_cA0cIQTv0y-4G7sr32yS5zySzwagNFBOiqaohx4YaxTwrJ87NYEAVY8XCG6N9KNur3IyOL64xJXTzcMyXlyNVRPuuiSJ1oiy7km43D0GMFLB5gcJBilBsriJMjlKHAyl5B0X-OUlaxJofpZYo7odUrv4UhLgsgKbuXCNHcyvFb_vTxcR2xOBGlK2tgYZBZuV2V74d0GgO6VVGZu7YBz5A9jSL3AS3KVnXJjFCuac=",
         "prayer_city": "qoqon",
         "apk_guard_active": true,
