@@ -7,3 +7,4 @@ Pillow
 python-docx
 edge-tts
 reportlab
+lameenc
