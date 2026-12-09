@@ -386,7 +386,8 @@
         "dl_day": "2026-12-09",
         "dl_n": 2,
         "stt_day": "2026-12-09",
-        "stt_n": 1
+        "stt_n": 1,
+        "prayer_notify": true
     },
     "8543048560": {
         "balance": 0,
@@ -476,7 +477,8 @@
         "birthday_date": "12-25",
         "plan_expire": "Mavjud emas",
         "font_style": "Default",
-        "saved_pubg_id": null
+        "saved_pubg_id": null,
+        "prayer_notify": false
     },
     "8549982215": {
         "balance": 0,
