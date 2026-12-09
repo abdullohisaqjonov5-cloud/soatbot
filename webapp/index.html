@@ -77,7 +77,7 @@ html{scrollbar-width:none}::-webkit-scrollbar{display:none;width:0;height:0}inpu
  <div class="row" id="cfgO" style="display:none"><select id="tc"><option value="3+0">⚡ 3 daqiqa</option><option value="5+0" selected>⏱ 5 daqiqa</option><option value="10+0">🕙 10 daqiqa</option><option value="15+10">♾ 15+10</option></select>
   <button class="btn" id="fd">🔎 Raqib qidirish</button></div>
  <div class="row" id="cfgF" style="display:none"><select id="tcf" onchange="document.getElementById('tc').value=this.value"><option value="3+0">⚡ 3 daq</option><option value="5+0" selected>⏱ 5 daq</option><option value="10+0">🕙 10 daq</option><option value="15+10">♾ 15+10</option></select>
-  <button class="btn" id="mk">➕ Xona yaratish</button><input id="cd" maxlength="6" placeholder="KOD"><button class="btn" id="jn">Kirish</button></div>
+  <button class="btn" id="mk">📤 Do‘stni taklif qilish</button><input id="cd" type="hidden"></div>
  <div id="cbox"></div>
  <div id="bw"><div class="pbar" id="pt"><span class="nm"></span><span class="ck"></span></div>
  <div id="bd"></div>
@@ -218,7 +218,7 @@ function bars(){const oc=me==='w'?'⚫':'⚪',mc=me==='w'?'⚪':'⚫',on=vs!=='b
  if(vs!=='bot'&&R&&R.clock){const c=R.clock,live=R.status==='play'&&!over?Date.now()-R.snapAt:0;
   for(const [id,col] of [['#pt',oppCol],['#pb',me]]){const v=c[col]-(R.turn===col?live:0),e=$(id+' .ck');e.textContent=fmt(v);e.classList.toggle('low',v<20000);}}
  else{$('#pt .ck').textContent='🤖';$('#pb .ck').textContent='—';}}
-function stText(){if(over)return over;if(vs!=='bot'){if(!R)return vs==='friend'?'Xona yarating yoki do‘stingiz kodini kiriting 👆':'Vaqtni tanlab, «Raqib qidirish» ni bosing 👆';if(R.status==='wait')return R.code?'👥 Do‘stingiz kirishini kutyapman… Kod: '+R.code:'🔎 Raqib qidirilmoqda…';}
+function stText(){if(over)return over;if(vs!=='bot'){if(!R)return vs==='friend'?'Vaqtni tanlab, «Do‘stni taklif qilish» ni bosing 👆':'Vaqtni tanlab, «Raqib qidirish» ni bosing 👆';if(R.status==='wait')return R.code?'⏳ Do‘st kutilmoqda… Havolani yuboring — u kirishi bilan o‘yin boshlanadi':'🔎 Raqib qidirilmoqda…';}
  if(busy)return'🤖 Bot o‘ylayapti…';let s=(G.w===(me==='w'))?'🟢 Sizning navbatingiz':'⏳ Raqib yurmoqda';s+=' · Siz: '+(me==='w'?'⚪ Oq':'⚫ Qora');
  if(mode===0&&inChk(G))s+=' · ⚠️ Shoh ostida!';if(mode===1&&G.chain)s='🔁 Davom eting — yana urish kerak!';return s;}
 let sqs=null,bsig='';
@@ -268,7 +268,7 @@ function applyRemote(m){
  if(mode===0){if(!legal(G).some(x=>same(x,m))){return false;}last=[m[0],m[1]];G=mk(G,m);}
  else{for(const s of m){if(!dsteps(G).some(x=>same(x,s)))return false;G=dstep(G,s);}if(m.length)last=[m[0][0],m[m.length-1][1]];}return true;}
 function onSnap(d){if(!R||d.room!==R.id)return;R.status=d.status;R.names=d.names;R.clock=d.clock;R.turn=d.turn;R.snapAt=Date.now();
- if(d.status==='wait'){if(d.code){const x=$('#cbox');x.style.display='block';x.innerHTML='Kod: <b>'+d.code+'</b><br><button class="btn" id="sh" style="margin-top:8px">📤 Do‘stga yuborish</button>';$('#sh').onclick=share;}draw();return;}
+ if(d.status==='wait'){if(d.code&&!R.boxShown){R.boxShown=true;const x=$('#cbox');x.style.display='block';x.innerHTML='⏳ <b>Do‘st kutilmoqda…</b><br><small style="color:var(--mut)">Havolani do‘stingizga yuboring. U ochishi bilan o‘yin o‘zi boshlanadi.</small><br><button class="btn" id="sh" style="margin-top:8px">📤 Do‘stga yuborish</button>';$('#sh').onclick=share;}draw();return;}
  if(!R.started){R.started=true;$('#cbox').style.display='none';btnTxt();mode=d.game==='dr'?1:0;if(tab!==mode){tab=mode;[0,1,2,3].forEach(i=>$('#t'+i).classList.toggle('on',i===mode));}me=d.color||'w';G=mode?dNew():cNew();R.applied=0;over=false;last=[];sel=-1;mySeq=[];plies=0;hap('notificationOccurred','success');toast('Raqib topildi! O‘yin boshlandi');}
  for(let i=R.applied;i<d.moves.length;i++){if(!applyRemote(d.moves[i])){api('/api/pvp/end',{room:R.id,result:'cheat'}).then(onSnap).catch(()=>{});return;}R.applied=i+1;}
  if(d.status==='end'&&!R.done){R.done=true;clearInterval(pollT);const rs={mate:'mat',timeout:'vaqt tugadi',resign:'taslim',cheat:'qoidabuzarlik',draw:'durang'}[d.reason]||'';
@@ -278,18 +278,18 @@ function onSnap(d){if(!R||d.room!==R.id)return;R.status=d.status;R.names=d.names
 async function poll(){if(!R||R.done)return;try{const d=await api('/api/pvp/state',{room:R.id});if(d.ok)onSnap(d);}catch(e){}}
 function tick(){if(!R||R.done||over)return;bars();if(R.status==='play'&&R.clock[R.turn]-(Date.now()-R.snapAt)<=0)poll();}
 function startRoom(d){R={id:d.room,applied:0,started:false,names:d.names,clock:d.clock,turn:d.turn,status:d.status,snapAt:Date.now(),done:false,code:d.code,bot:d.bot};over=false;pollT=setInterval(poll,1000);tickT=setInterval(tick,250);onSnap(d);}
-function btnTxt(){const w=R&&R.status==='wait';$('#fd').textContent=w?'❌ Bekor qilish':'🔎 Raqib qidirish';$('#mk').textContent=w?'❌ Bekor qilish':'➕ Xona yaratish';}
+function btnTxt(){const w=R&&R.status==='wait';$('#fd').textContent=w?'❌ Bekor qilish':'🔎 Raqib qidirish';$('#mk').textContent=w?'❌ Bekor qilish':'📤 Do‘stni taklif qilish';}
 async function cancelWait(){await api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;btnTxt();$('#cbox').style.display='none';draw();}
 async function enter(body){if(R&&R.status==='wait'){await cancelWait();return;}
  if(R&&R.status==='play'&&!R.done){toast('O‘yin davom etmoqda');return;}
  if(!INIT){toast('Ilovani botdagi «🎮 Ochish» tugmasi orqali oching');return;}
  stopOnline();let d;try{d=await api('/api/pvp/find',body);}catch(e){toast('Aloqa xatosi');return;}
  if(!d.ok){toast(d.error==='code'?'Kod topilmadi yoki o‘yin boshlangan':'Kirish tasdiqlanmadi');return;}
- startRoom(d);btnTxt();}
+ startRoom(d);btnTxt();if(body.private&&d.code)setTimeout(share,250);}
 const pvpFind=()=>enter({game:tab===1?'dr':'chess',tc:$('#tc').value});
 const mkRoom=()=>enter({game:tab===1?'dr':'chess',tc:$('#tc').value,private:true});
 const joinRoom=c=>enter({code:String(c||$('#cd').value).trim().toUpperCase()});
-function share(){const link='https://t.me/'+R.bot+'?start=play_'+R.code,txt='♟ Keling, '+(tab===1?'shashka':'shaxmat')+' o‘ynaymiz! Kod: '+R.code;
+function share(){const link='https://t.me/'+R.bot+'?start=play_'+R.code,txt=(tab===1?'⚪ Keling, shashka':'♟ Keling, shaxmat')+' o‘ynaymiz! Bosing 👇';
  const u='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(txt);if(tg&&tg.openTelegramLink)tg.openTelegramLink(u);else window.open(u);}
 function stopOnline(){clearInterval(pollT);clearInterval(tickT);}
 $('#rs').onclick=async()=>{if(over)return;
@@ -316,7 +316,7 @@ function show(t){if(t<2&&R&&R.status==='play'&&!R.done&&t!==tab){toast('O‘yin 
  if(t<2&&R&&R.status==='wait'){api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;btnTxt();}
  tab=t;[0,1,2,3].forEach(i=>$('#t'+i).classList.toggle('on',i===t));$('#game').style.display=t<2?'':'none';$('.hero').style.display=t>=2?'':'none';$('#top').style.display=t===2?'':'none';$('#tools').style.display=t===3?'':'none';
  if(t<2){fit(true);if(vs==='bot')newBotGame();else if(!R||R.done)idleOnline();}if(t===2)loadTop();}
-[0,1,2,3].forEach(i=>$('#t'+i).onclick=()=>show(i));$('#nw').onclick=newBotGame;$('#fd').onclick=pvpFind;$('#vb').onclick=()=>setVs('bot');$('#vo').onclick=()=>setVs('online');$('#vf').onclick=()=>setVs('friend');$('#mk').onclick=mkRoom;$('#jn').onclick=()=>joinRoom();
+[0,1,2,3].forEach(i=>$('#t'+i).onclick=()=>show(i));$('#nw').onclick=newBotGame;$('#fd').onclick=pvpFind;$('#vb').onclick=()=>setVs('bot');$('#vo').onclick=()=>setVs('online');$('#vf').onclick=()=>setVs('friend');$('#mk').onclick=mkRoom;
 document.querySelectorAll('[data-t]').forEach(b=>b.onclick=async()=>{if(!INIT){toast('Ilovani botdagi «🎮 Ochish» tugmasi orqali oching');return;}try{const d=await api('/api/tool',{tool:b.dataset.t});if(d.ok){tg.close();}else toast('Ochib bo‘lmadi');}catch(e){toast('Aloqa xatosi');}});
 $('#fs').onclick=()=>{try{if(tg.isFullscreen)tg.exitFullscreen();else tg.requestFullscreen();}catch(e){toast('Bu qurilmada to‘liq ekran mavjud emas');}};
 try{tg.onEvent('fullscreenChanged',()=>setTimeout(()=>fit(true),150));tg.onEvent('viewportChanged',()=>fit());}catch(e){}
