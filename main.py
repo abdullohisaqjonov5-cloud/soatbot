@@ -1214,9 +1214,11 @@ main_menu = ReplyKeyboardMarkup(
         [
             KeyboardButton(text="Rasm → Matn 📷"),
         ],
+        [KeyboardButton(text="Tarjimon 🌐"), KeyboardButton(text="Referat/Esse ✍️")],
+        [KeyboardButton(text="QR kod 🔳"), KeyboardButton(text="Tekshirish 🔍")],
+        [KeyboardButton(text="Omad g'ildiragi 🎡")],
         [
-            KeyboardButton(text="Qiziqarli bo'lim 🎁", web_app=WebAppInfo(url=_WA_URL))
-            if _WA_URL else KeyboardButton(text="Qiziqarli bo'lim 🎁"),
+            KeyboardButton(text="Qiziqarli bo'lim 🎁"),
         ],
     ],
     resize_keyboard=True,
@@ -3327,7 +3329,7 @@ def _view(r, uid):
     col = "w" if r["w"] == uid else ("b" if r["b"] == uid else None)
     return {"ok": True, "room": r["id"], "status": r["status"], "color": col, "turn": r["turn"], "moves": r["moves"],
             "clock": clock, "names": r["names"], "result": r["result"], "reason": r["reason"], "game": r["game"],
-            "mypts": r["pts"].get(str(uid), 0)}
+            "mypts": r["pts"].get(str(uid), 0), "code": r.get("code")}
 
 
 def _room_end(r, winner, reason):
@@ -3352,15 +3354,38 @@ def _room_tick(r):
 
 
 async def pvp_find(body):
+    out = await _pvp_find(body)
+    if out.get("ok"):
+        try:
+            out["bot"] = (await bot_tag()).lstrip("@")
+        except Exception:
+            out["bot"] = ""
+    return out
+
+
+async def _pvp_find(body):
     import random
     user = _auth(body)
+    code, private = str(body.get("code") or "").strip().upper(), bool(body.get("private"))
     game, tc = body.get("game"), body.get("tc")
-    if not user or game not in ("chess", "dr") or tc not in PVP_TC:
+    if not user or (not code and (game not in ("chess", "dr") or tc not in PVP_TC)):
         return {"ok": False, "error": "auth"}
     uid, now = user["id"], time.time()
     name = (user.get("first_name") or "O'yinchi")[:14]
-    for k in [k for k, r in PVP_ROOMS.items() if now - r["created"] > 14400 or (r["status"] == "wait" and now - max(r["seen"].values() or [0]) > 30)]:
+    for k in [k for k, r in PVP_ROOMS.items() if now - r["created"] > 14400 or (
+            r["status"] == "wait" and now - max(r["seen"].values() or [0]) > (900 if r.get("private") else 30))]:
         del PVP_ROOMS[k]
+    if code or private:
+        for k in [k for k, r in PVP_ROOMS.items() if r["status"] == "wait" and r["creator"] == uid]:
+            del PVP_ROOMS[k]
+    if code:
+        for r in PVP_ROOMS.values():
+            if r.get("code") == code and r["status"] == "wait" and uid != r["creator"]:
+                slot = "b" if r["w"] else "w"
+                r[slot], r["names"][slot], r["status"], r["t_last"] = uid, name, "play", now * 1000
+                r["seen"][uid] = now
+                return _view(r, uid)
+        return {"ok": False, "error": "code"}
     for r in PVP_ROOMS.values():
         if uid in (r["w"], r["b"]) and r["status"] in ("wait", "play"):
             _room_tick(r)
@@ -3368,7 +3393,7 @@ async def pvp_find(body):
                 r["seen"][uid] = now
                 return _view(r, uid)
     for r in PVP_ROOMS.values():
-        if (r["status"] == "wait" and r["game"] == game and r["tc"] == tc and uid not in (r["w"], r["b"])
+        if (r["status"] == "wait" and not r.get("private") and r["game"] == game and r["tc"] == tc and uid not in (r["w"], r["b"])
                 and now - r["seen"].get(r["creator"], 0) < 8):
             slot = "b" if r["w"] else "w"
             r[slot], r["names"][slot], r["status"], r["t_last"] = uid, name, "play", now * 1000
@@ -3381,7 +3406,8 @@ async def pvp_find(body):
     PVP_ROOMS[rid] = {"id": rid, "game": game, "tc": tc, "w": uid if col == "w" else None, "b": uid if col == "b" else None,
                       "names": {col: name}, "moves": [], "turn": "w", "clock": {"w": base, "b": base}, "inc": inc,
                       "t_last": now * 1000, "status": "wait", "result": None, "reason": None, "created": now,
-                      "creator": uid, "seen": {uid: now}, "pts": {}}
+                      "creator": uid, "seen": {uid: now}, "pts": {}, "private": private,
+                      "code": "".join(random.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(5)) if private else None}
     return _view(PVP_ROOMS[rid], uid)
 
 
@@ -3439,7 +3465,24 @@ async def pvp_cancel(body):
     return {"ok": True}
 
 
-API_ROUTES = {"/api/bot/start": bot_start, "/api/bot/finish": bot_finish, "/api/pvp/find": pvp_find, "/api/pvp/state": pvp_state,
+async def api_tool(body):
+    """Mini App'dagi xizmat tugmasi: tegishli xizmatni foydalanuvchining chatida ochadi."""
+    user = _auth(body)
+    fn = {"wheel": wheel_menu, "qr": qr_menu, "tr": tr_menu, "ai": ai_menu, "hw": hw_menu, "check": apk_check_start,
+          "rem": rem_menu, "brief": brief_menu}.get(str(body.get("tool", "")))
+    if not user or not fn:
+        return {"ok": False}
+    from aiogram.fsm.storage.base import StorageKey
+    uid = user["id"]
+    msg = types.Message(message_id=0, date=datetime.now(), chat=types.Chat(id=uid, type="private"),
+                        from_user=types.User(id=uid, is_bot=False, first_name=user.get("first_name") or "U")).as_(bot)
+    state = FSMContext(storage=dp.fsm.storage, key=StorageKey(bot_id=bot.id, chat_id=uid, user_id=uid))
+    await state.clear()
+    await fn(msg, state)
+    return {"ok": True}
+
+
+API_ROUTES = {"/api/tool": api_tool, "/api/bot/start": bot_start, "/api/bot/finish": bot_finish, "/api/pvp/find": pvp_find, "/api/pvp/state": pvp_state,
               "/api/pvp/move": pvp_move, "/api/pvp/end": pvp_end, "/api/pvp/cancel": pvp_cancel}
 
 
@@ -4530,7 +4573,14 @@ HUB_TEXT = (
 @dp.message(F.text == "Qiziqarli bo'lim 🎁")
 async def fun_hub(message: types.Message, state: FSMContext):
     await state.clear()
-    await message.answer(HUB_TEXT, reply_markup=fun_menu, parse_mode="HTML")
+    if _WA_URL:
+        await message.answer(
+            "🎮 <b>QIZIQARLI BO'LIM</b>\n━━━━━━━━━━━━━━━\n♟ Shaxmat · ⚪ Shashka — bot, <b>do'st</b> yoki tasodifiy raqib bilan online\n"
+            "🏆 Haftalik TOP-5 ga kiring — Premium / Plus / Standard tarif sovg'a!\n\n👇 Ochish uchun bosing:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎮 Ochish", web_app=WebAppInfo(url=_WA_URL))]]),
+            parse_mode="HTML")
+    else:
+        await message.answer(HUB_TEXT, reply_markup=fun_menu, parse_mode="HTML")
 
 
 @dp.message(F.text == "⬅️ Asosiy menyu")
@@ -5227,6 +5277,11 @@ def _dl_one(target, mode, outdir, extra=None):
             info = info["entries"][0]
         rd = info.get("requested_downloads") or []
         path = rd[0].get("filepath") if rd else ydl.prepare_filename(info)
+    if not path or not os.path.exists(path):
+        import glob
+        files = [f for f in glob.glob(os.path.join(outdir, "*")) if os.path.isfile(f) and not f.endswith((".part", ".ytdl"))]
+        if files:
+            path = max(files, key=os.path.getmtime)
     return path, info
 
 
@@ -5324,9 +5379,20 @@ async def dl_receive(message: types.Message, state: FSMContext):
         return
     mt = DL_URL_RE.search(text)
     if mt:
-        dl_pending[message.from_user.id] = mt.group(0)
-        await message.answer("Nimani yuklaymiz?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="🎬 Video", callback_data="dl:v"), InlineKeyboardButton(text="🎵 Audio", callback_data="dl:a")]]))
+        uid = message.from_user.id
+        u_data = get_user_data(uid)
+        ok, _ = day_quota(u_data, "dl", DL_PAID_PER_DAY if is_paid_user(u_data) else DL_FREE_PER_DAY)
+        if not ok:
+            await message.answer("⏳ Bugungi yuklash limiti tugadi. Ertaga qaytib keling yoki pullik tarifga o'ting.")
+            return
+        url = mt.group(0)
+        dl_last[uid] = url
+        st = await message.answer("⏳ Video yuklanmoqda…")
+        if await dl_send(message.chat.id, url, "v", st):
+            await message.answer("🎧 Faqat qo'shig'i (audio) kerakmi?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🎧 Audioni olish", callback_data="dla")]]))
+        else:
+            quota_refund(u_data, "dl")
         return
     u_data = get_user_data(message.from_user.id)
     ok, _ = day_quota(u_data, "dl", DL_PAID_PER_DAY if is_paid_user(u_data) else DL_FREE_PER_DAY)
@@ -5335,6 +5401,24 @@ async def dl_receive(message: types.Message, state: FSMContext):
         return
     st = await message.answer(f"🔎 «{esc(text[:60])}» qidirilmoqda…", parse_mode="HTML")
     await music_show_list(message, text, st)
+
+
+dl_last = {}
+
+
+@dp.callback_query(F.data == "dla")
+async def dl_audio_after(call: types.CallbackQuery):
+    url = dl_last.get(call.from_user.id)
+    if not url:
+        await call.answer("Havola eskirgan, qaytadan yuboring.", show_alert=True)
+        return
+    await call.answer("⏳ Audio tayyorlanmoqda…")
+    try:
+        await call.message.delete()
+    except Exception:
+        pass
+    st = await call.message.answer("⏳ Audio tayyorlanmoqda…")
+    await dl_send(call.message.chat.id, url, "a", st)
 
 
 @dp.callback_query(F.data.in_({"dl:v", "dl:a"}))
@@ -5371,10 +5455,12 @@ async def music_menu(message: types.Message, state: FSMContext):
         reply_markup=cancel_keyboard, parse_mode="HTML")
 
 
-MUSIC_SYSTEM = ("You identify songs from audio. The audio may be a song playing, or a person singing, humming or saying words of a song. "
-                "Reply with ONLY one JSON object: {\"artist\": \"\", \"title\": \"\", \"lyrics\": \"\", \"confidence\": 0}. "
-                "lyrics = the words you hear (max 150 characters, original language). confidence = 0-100 how sure you are about artist and title. "
-                "If you are not sure, leave artist and title empty and only fill lyrics. Never invent a song.")
+MUSIC_SYSTEM = ("You are a music search assistant. The user sent a short audio clip. It may be: (a) the user SPEAKING and asking for a song or artist by name "
+                "(Uzbek, Russian, English or other language) - then query = exactly the name they said; (b) a song playing, or someone singing/humming it - "
+                "then identify it; (c) unclear. Reply with ONLY one JSON object: {\"artist\": \"\", \"title\": \"\", \"query\": \"\", \"heard\": \"\", \"confidence\": 0}. "
+                "heard = the exact words you hear (max 150 characters, original language, Uzbek in Latin script). "
+                "query = the best search text: 'Artist Title' if you recognise the song, otherwise the name the user said, otherwise the words heard. "
+                "confidence = 0-100 how sure you are about artist and title (leave artist/title empty if below 50). Never invent a song.")
 
 
 MUSIC_SYSTEM_NOLYRICS = ("You identify songs from audio. Reply with ONLY one JSON object: {\"artist\": \"\", \"title\": \"\", \"confidence\": 0}. "
@@ -5382,16 +5468,25 @@ MUSIC_SYSTEM_NOLYRICS = ("You identify songs from audio. Reply with ONLY one JSO
 
 
 async def identify_song(data, mime):
-    """Audio -> (artist, title, lyrics, confidence). Mualliflik filtri (RECITATION) bo'lsa, so'zlarsiz qayta so'raydi."""
+    """Audio -> (artist, title, query, confidence). Mualliflik filtri bo'lsa, so'zlarsiz qayta so'raydi."""
     try:
-        raw = await ai_complete(MUSIC_SYSTEM, "Identify the song in this audio.", max_tokens=1024,
-                                media=(data, mime), json_mode=True)
+        raw = await ai_complete(MUSIC_SYSTEM, "Listen to this audio and return the JSON.", max_tokens=1024,
+                                media=(data, mime), json_mode=True, temp=0.0)
     except GeminiError as e:
         if e.kind not in ("blocked", "empty"):
             raise
         raw = await ai_complete(MUSIC_SYSTEM_NOLYRICS, "Identify the song in this audio. Do not quote lyrics.",
                                 max_tokens=512, media=(data, mime), json_mode=True)
-    return parse_song_json(raw)
+    try:
+        d = json.loads(re.search(r"\{.*\}", raw, re.S).group(0))
+    except Exception:
+        return parse_song_json(raw)
+    try:
+        conf = int(float(d.get("confidence") or 0))
+    except Exception:
+        conf = 0
+    return (str(d.get("artist") or "").strip(), str(d.get("title") or "").strip(),
+            str(d.get("query") or d.get("heard") or "").strip(), conf)
 
 
 def parse_song_json(txt):
@@ -5466,12 +5561,16 @@ async def music_receive(message: types.Message, state: FSMContext):
             except Exception:
                 pass
             return
-        if title and conf >= 40:
+        if getattr(media, "duration", None) is not None and media.duration < 2:
+            quota_refund(u_data, "dl")
+            await st.edit_text("🎤 Ovoz juda qisqa. 3–20 soniya, aniq gapirib yoki kuylab yuboring.")
+            return
+        if title and conf >= 50:
             query = f"{artist} {title}".strip()
             shown = f"✅ Ehtimol: <b>{esc(artist + ' — ' if artist else '')}{esc(title)}</b>"
         elif lyrics:
             query = lyrics[:100]
-            shown = f"🎤 Eshitganim: <i>«{esc(lyrics[:100])}»</i>\n🔎 Shunga mos qo'shiqni qidiryapman (xato bo'lishi mumkin)."
+            shown = f"🎤 Eshitganim: <i>«{esc(lyrics[:100])}»</i>\n🔎 Shu bo'yicha qidiryapman…"
         else:
             try:
                 await st.edit_text("😕 Aniqlay olmadim. Aniqroq (10–20 soniya, so'zlar tushunarli) yozib yuboring yoki qo'shiq nomini yozing.")
@@ -5479,11 +5578,7 @@ async def music_receive(message: types.Message, state: FSMContext):
                 pass
             return
         await message.answer(shown, parse_mode="HTML")
-        try:
-            await st.edit_text("⏳ Yuklanmoqda…")
-        except Exception:
-            pass
-        await dl_send(message.chat.id, f"ytsearch1:{query}", "a", st)
+        await music_show_list(message, query, st)
         return
     if not text:
         await message.answer("✍️ Qo'shiq nomini yozing yoki ovozli xabar yuboring.")
@@ -7069,6 +7164,11 @@ async def start_cmd(message: types.Message, state: FSMContext):
     args = message.text.split()
     if len(args) > 1 and args[1].startswith("g_"):
         await game_join(message, args[1][2:])
+        return
+    if len(args) > 1 and args[1].startswith("play_") and _WA_URL:
+        await message.answer("👥 Do'stingiz sizni o'yinga chaqirdi! Kirish uchun bosing 👇",
+                             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                                 text="🎮 O'yinga kirish", web_app=WebAppInfo(url=f"{_WA_URL}?join={args[1][5:15]}"))]]))
         return
     if len(args) > 1 and args[1].isdigit():
         ref_id = int(args[1])
