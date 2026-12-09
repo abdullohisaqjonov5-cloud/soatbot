@@ -36,13 +36,14 @@ select option{color:#000}
 #bd{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));grid-template-rows:repeat(8,minmax(0,1fr));margin:0 auto;border-radius:10px;overflow:hidden;user-select:none;box-shadow:0 10px 40px rgba(0,0,0,.5)}
 .sq{position:relative;display:flex;align-items:center;justify-content:center;min-width:0;min-height:0;overflow:hidden;font-size:calc(var(--bs,360px)/11);line-height:1}
 .l{background:var(--lt)}.d{background:var(--dk)}.sel,.last{box-shadow:inset 0 0 0 100px rgba(255,255,0,.42)}
-.sq img{width:100%;height:100%;object-fit:contain;padding:2%;pointer-events:none;-webkit-user-drag:none;animation:pop .18s both}
+.sq img{width:100%;height:100%;object-fit:contain;padding:2%;pointer-events:none;-webkit-user-drag:none}
+.mvd img,.mvd .dc{animation:pop .22s both}
 @keyframes pop{from{transform:scale(.8)}}
 .co{position:absolute;font:700 10px system-ui;font-style:normal;line-height:1}.l .co{color:#769656}.d .co{color:#eeeed2}.co.r{top:3px;left:3px}.co.f{bottom:3px;right:3px}
 .mv::after{content:"";width:28%;height:28%;border-radius:50%;background:rgba(0,0,0,.22);position:absolute}
 .cp::after{width:90%;height:90%;background:none;border:4px solid rgba(0,0,0,.25)}
 .pw{color:#fff;text-shadow:0 0 2px #000,0 0 3px #000}.pb{color:#111;text-shadow:0 0 1px #fff}
-.dc{width:78%;height:78%;border-radius:50%;box-shadow:0 3px 5px rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:.5em;color:#d4a000;animation:pop .18s both}
+.dc{width:78%;height:78%;border-radius:50%;box-shadow:0 3px 5px rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:.5em;color:#d4a000}
 .dw{background:radial-gradient(circle at 35% 30%,#fff,#cfcfcf);border:2px solid #aaa}.db{background:radial-gradient(circle at 35% 30%,#666,#111);border:2px solid #000}
 #st{text-align:center;min-height:42px;margin:8px 0;font-weight:700}
 .note{color:var(--mut);font-size:13px;text-align:center;margin:8px 0}
@@ -52,6 +53,8 @@ select option{color:#000}
 #lb{padding:12px 14px;animation:up .4s both}#lb h4{margin:0 0 8px;font-size:16px}
 .it{display:flex;justify-content:space-between;align-items:center;padding:9px 10px;margin:5px 0;border-radius:12px;background:rgba(255,255,255,.05)}
 .it.me{outline:2px solid var(--a2)}.it .pz{font-size:12px;padding:3px 8px;border-radius:999px;background:linear-gradient(90deg,#ffb020,#ff6a3d);color:#1a1020;font-weight:800}
+html{scrollbar-gutter:stable}input{padding:10px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.09);color:var(--fg);width:110px;text-transform:uppercase;font-weight:700;text-align:center}
+#cbox{display:none;text-align:center;margin:8px 0;padding:12px;border-radius:14px;background:var(--card);border:1px dashed var(--a2);font-size:17px}#cbox b{font-size:24px;letter-spacing:3px}
 .rules{margin:10px 0 0;padding-left:18px;color:var(--mut);font-size:13px}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#000c;padding:10px 16px;border-radius:12px;opacity:0;transition:.3s;pointer-events:none;z-index:9}
 #toast.on{opacity:1}
@@ -60,11 +63,14 @@ select option{color:#000}
 <div class="hero"><div class="logo">🎮</div><div><b>Qiziqarli bo'lim</b><small id="hi">Salom!</small></div><div class="chip" id="myp">⭐ 0</div></div>
 <nav class="tabs"><button id="t0" class="on">♟ Shaxmat</button><button id="t1">⚪ Shashka</button><button id="t2">🏆 TOP-5</button><button id="t3">🎁 Boshqa</button></nav>
 <section id="game">
- <div class="seg"><button id="vb" class="on">🤖 Bot bilan</button><button id="vo">🌐 Online</button></div>
+ <div class="seg"><button id="vb" class="on">🤖 Bot bilan</button><button id="vo">🌐 Online</button><button id="vf">👥 Do'st</button></div>
  <div class="row" id="cfgB"><select id="lv"><option value="1">1 · Boshlovchi</option><option value="2">2 · Havaskor</option><option value="3" selected>3 · Kuchli</option><option value="4">4 · Usta</option></select>
   <select id="sd"><option value="w">⚪ Oq</option><option value="b">⚫ Qora</option></select><button class="btn" id="nw">Yangi o'yin</button></div>
  <div class="row" id="cfgO" style="display:none"><select id="tc"><option value="3+0">⚡ 3 daqiqa</option><option value="5+0" selected>⏱ 5 daqiqa</option><option value="10+0">🕙 10 daqiqa</option><option value="15+10">♾ 15+10</option></select>
   <button class="btn" id="fd">🔎 Raqib qidirish</button></div>
+ <div class="row" id="cfgF" style="display:none"><select id="tcf" onchange="document.getElementById('tc').value=this.value"><option value="3+0">⚡ 3 daq</option><option value="5+0" selected>⏱ 5 daq</option><option value="10+0">🕙 10 daq</option><option value="15+10">♾ 15+10</option></select>
+  <button class="btn" id="mk">➕ Xona yaratish</button><input id="cd" maxlength="6" placeholder="KOD"><button class="btn" id="jn">Kirish</button></div>
+ <div id="cbox"></div>
  <div class="pbar" id="pt"><span class="nm"></span><span class="ck"></span></div>
  <div id="bd"></div>
  <div class="pbar" id="pb"><span class="nm"></span><span class="ck"></span></div>
@@ -169,6 +175,8 @@ function dBot(g,lv){const sq=dseq(g);if(!sq.length)return[];if(sq.length===1)ret
 function dResult(g){if(!dsteps(g).length)return g.w?'b':'w';if(g.quiet>=30)return'draw';return null;}
 
 
+
+
 /* ---------- UI ---------- */
 const tg=window.Telegram&&Telegram.WebApp;if(tg){tg.ready();tg.expand();try{tg.setHeaderColor('#0b1020');tg.setBackgroundColor('#0b1020');}catch(e){}}
 const $=s=>document.querySelector(s),bd=$('#bd'),st=$('#st'),INIT=(tg&&tg.initData)||'';
@@ -178,8 +186,8 @@ const IMGS={};function pimg(p){const k=(up(p)?'w':'b')+p.toUpperCase();if(!IMGS[
 'KQRBNP'.split('').forEach(c=>{pimg(c);pimg(c.toLowerCase());});
 async function api(p,b){const r=await fetch(p,b!==undefined?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({initData:INIT},b))}:undefined);return r.json();}
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');setTimeout(()=>e.classList.remove('on'),2200);}
-function fit(){const s=Math.max(250,Math.min(innerWidth-20,520,innerHeight-360));bd.style.width=bd.style.height=s+'px';document.documentElement.style.setProperty('--bs',s+'px');}
-addEventListener('resize',()=>{fit();});
+let lastW=0;function fit(f){const w=document.documentElement.clientWidth;if(!f&&Math.abs(w-lastW)<3)return;lastW=w;const s=Math.min(w-20,620);bd.style.width=bd.style.height=s+'px';document.documentElement.style.setProperty('--bs',s+'px');}
+addEventListener('resize',()=>fit());
 const fmt=ms=>{ms=Math.max(0,Math.ceil(ms/1000));return Math.floor(ms/60)+':'+String(ms%60).padStart(2,'0');};
 const myName=(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user&&tg.initDataUnsafe.user.first_name)||'Siz';
 $('#hi').textContent='Salom, '+myName+'! Yuting va TOP-5 ga kiring 🏆';
@@ -187,20 +195,20 @@ const own=p=>p!=='.'&&(mode===0?up(p):(p==='w'||p==='W'))===(me==='w');
 function targets(){if(sel<0)return{};const t={};
  if(mode===0){for(const m of legal(G))if(m[0]===sel)t[m[1]]=G.b[m[1]]!=='.'||(G.b[sel].toLowerCase()==='p'&&m[1]===G.ep);}
  else for(const s of dsteps(G))if(s[0]===sel)t[s[1]]=s[2]>=0;return t;}
-function bars(){const oc=me==='w'?'⚫':'⚪',mc=me==='w'?'⚪':'⚫',on=vs==='online'&&R&&R.names;
+function bars(){const oc=me==='w'?'⚫':'⚪',mc=me==='w'?'⚪':'⚫',on=vs!=='bot'&&R&&R.names;
  const oppCol=me==='w'?'b':'w';
  $('#pt .nm').textContent=oc+' '+(on?(R.names[oppCol]||'Raqib'):'🤖 Bot · '+lvl+'-daraja');
  $('#pb .nm').textContent=mc+' '+myName+' (siz)';
  const turn=G.w?'w':'b';$('#pt').classList.toggle('act',!over&&turn===oppCol);$('#pb').classList.toggle('act',!over&&turn===me);
- if(vs==='online'&&R&&R.clock){const c=R.clock,live=R.status==='play'&&!over?Date.now()-R.snapAt:0;
+ if(vs!=='bot'&&R&&R.clock){const c=R.clock,live=R.status==='play'&&!over?Date.now()-R.snapAt:0;
   for(const [id,col] of [['#pt',oppCol],['#pb',me]]){const v=c[col]-(R.turn===col?live:0),e=$(id+' .ck');e.textContent=fmt(v);e.classList.toggle('low',v<20000);}}
  else{$('#pt .ck').textContent='🤖';$('#pb .ck').textContent='—';}}
-function stText(){if(over)return over;if(vs==='online'){if(!R)return'Vaqtni tanlab, «Raqib qidirish» ni bosing 👆';if(R.status==='wait')return'🔎 Raqib qidirilmoqda…';}
+function stText(){if(over)return over;if(vs!=='bot'){if(!R)return vs==='friend'?'Xona yarating yoki do‘stingiz kodini kiriting 👆':'Vaqtni tanlab, «Raqib qidirish» ni bosing 👆';if(R.status==='wait')return R.code?'👥 Do‘stingiz kirishini kutyapman… Kod: '+R.code:'🔎 Raqib qidirilmoqda…';}
  if(busy)return'🤖 Bot o‘ylayapti…';let s=(G.w===(me==='w'))?'🟢 Sizning navbatingiz':'⏳ Raqib yurmoqda';s+=' · Siz: '+(me==='w'?'⚪ Oq':'⚫ Qora');
  if(mode===0&&inChk(G))s+=' · ⚠️ Shoh ostida!';if(mode===1&&G.chain)s='🔁 Davom eting — yana urish kerak!';return s;}
-function draw(){const T=targets(),fl=me==='b';bd.innerHTML='';
+let lastDrawn='';function draw(){const T=targets(),fl=me==='b',ls=JSON.stringify(last),anim=ls!==lastDrawn&&last.length;lastDrawn=ls;bd.innerHTML='';
  for(let i=0;i<64;i++){const sq=fl?63-i:i,r=sq>>3,f=sq&7,p=G.b[sq],el=document.createElement('div');
-  el.className='sq '+((r+f)%2?'l':'d')+(sq===sel?' sel':'')+(last.includes(sq)?' last':'')+(sq in T?(T[sq]?' mv cp':' mv'):'');
+  el.className='sq '+((r+f)%2?'l':'d')+(sq===sel?' sel':'')+(last.includes(sq)?' last':'')+(anim&&sq===last[last.length-1]?' mvd':'')+(sq in T?(T[sq]?' mv cp':' mv'):'');
   if(mode===0){const co=(c,t)=>{const x=document.createElement('i');x.className='co '+c;x.textContent=t;el.appendChild(x);};if(i%8===0)co('r',(sq>>3)+1);if(i>=56)co('f','abcdefgh'[sq&7]);}
   if(p!=='.'){if(mode===0){const im=pimg(p),g=GL[p.toUpperCase()];im.onerror=()=>{const s=document.createElement('span');s.textContent=g;s.className=up(p)?'pw':'pb';im.replaceWith(s);};el.appendChild(im);}
    else{const d=document.createElement('div');d.className='dc '+((p==='w'||p==='W')?'dw':'db');d.textContent=p<'a'?'★':'';el.appendChild(d);}}
@@ -212,7 +220,7 @@ function endCheck(){let r,txt,win=null;
  over=txt;hap('notificationOccurred',win===false?'error':'success');if(vs==='bot')reportBot(win===null?'draw':win?'win':'loss');return win===null?'draw':'mate';}
 function reportBot(res){if(reported)return;reported=true;if(!gid)return;
  api('/api/bot/finish',{gid,result:res,level:lvl,plies}).then(d=>{if(d.ok){if(d.pts>0){over+=' · +'+d.pts+' ball ⭐';draw();}loadTop();}else if(d.error==='short'){over+=' · (ball uchun o‘yin ≥45 soniya va ≥10 yurish bo‘lishi kerak)';draw();}}).catch(()=>{});}
-function canAct(){if(over||busy)return false;if(vs==='online'&&(!R||R.status!=='play'))return false;return G.w===(me==='w');}
+function canAct(){if(over||busy)return false;if(vs!=='bot'&&(!R||R.status!=='play'))return false;return G.w===(me==='w');}
 async function tap(sq){if(!canAct())return;const T=targets();
  if(sel>=0&&sq in T){let mv;
   if(mode===0){const c=legal(G).filter(m=>m[0]===sel&&m[1]===sq);mv=c.find(x=>x[2]==='q')||c[0];last=[mv[0],mv[1]];G=mk(G,mv);}
@@ -221,8 +229,8 @@ async function tap(sq){if(!canAct())return;const T=targets();
  if(mode===1&&G.chain)return;
  if(own(G.b[sq])){sel=sq;if(!Object.keys(targets()).length){sel=-1;hap('notificationOccurred','error');}}else sel=-1;draw();}
 async function afterMine(mv){plies++;
- if(vs==='online'){R.applied++;await sendMove(mv);}
- const r=endCheck();if(r&&vs==='online'&&!R.done)await sendEnd(r);
+ if(vs!=='bot'){R.applied++;await sendMove(mv);}
+ const r=endCheck();if(r&&vs!=='bot'&&!R.done)await sendEnd(r);
  draw();if(!over&&vs==='bot')botMove();}
 function botMove(){if(over)return;busy=true;draw();setTimeout(()=>{
  if(mode===0){const m=cBot(G,lvl);if(m){last=[m[0],m[1]];G=mk(G,m);}}
@@ -236,8 +244,8 @@ function applyRemote(m){
  if(mode===0){if(!legal(G).some(x=>same(x,m))){return false;}last=[m[0],m[1]];G=mk(G,m);}
  else{for(const s of m){if(!dsteps(G).some(x=>same(x,s)))return false;G=dstep(G,s);}if(m.length)last=[m[0][0],m[m.length-1][1]];}return true;}
 function onSnap(d){if(!R||d.room!==R.id)return;R.status=d.status;R.names=d.names;R.clock=d.clock;R.turn=d.turn;R.snapAt=Date.now();
- if(d.status==='wait'){draw();return;}
- if(!R.started){R.started=true;mode=d.game==='dr'?1:0;me=d.color||'w';G=mode?dNew():cNew();R.applied=0;over=false;last=[];sel=-1;mySeq=[];plies=0;$('#fd').textContent='🔎 Qayta qidirish';hap('notificationOccurred','success');toast('Raqib topildi! O‘yin boshlandi');}
+ if(d.status==='wait'){if(d.code){const x=$('#cbox');x.style.display='block';x.innerHTML='Kod: <b>'+d.code+'</b><br><button class="btn" id="sh" style="margin-top:8px">📤 Do‘stga yuborish</button>';$('#sh').onclick=share;}draw();return;}
+ if(!R.started){R.started=true;$('#cbox').style.display='none';btnTxt();mode=d.game==='dr'?1:0;if(tab!==mode){tab=mode;[0,1,2,3].forEach(i=>$('#t'+i).classList.toggle('on',i===mode));}me=d.color||'w';G=mode?dNew():cNew();R.applied=0;over=false;last=[];sel=-1;mySeq=[];plies=0;hap('notificationOccurred','success');toast('Raqib topildi! O‘yin boshlandi');}
  for(let i=R.applied;i<d.moves.length;i++){if(!applyRemote(d.moves[i])){api('/api/pvp/end',{room:R.id,result:'cheat'}).then(onSnap).catch(()=>{});return;}R.applied=i+1;}
  if(d.status==='end'&&!R.done){R.done=true;clearInterval(pollT);const rs={mate:'mat',timeout:'vaqt tugadi',resign:'taslim',cheat:'qoidabuzarlik',draw:'durang'}[d.reason]||'';
   over=d.result==='draw'?'🤝 Durang':(d.result===me?'🏁 Siz yutdingiz 🎉':'🏁 Raqib yutdi')+(rs?' ('+rs+')':'');if(d.mypts>0)over+=' · +'+d.mypts+' ball ⭐';hap('notificationOccurred',d.result===me?'success':'error');loadTop();}
@@ -245,16 +253,23 @@ function onSnap(d){if(!R||d.room!==R.id)return;R.status=d.status;R.names=d.names
  draw();}
 async function poll(){if(!R||R.done)return;try{const d=await api('/api/pvp/state',{room:R.id});if(d.ok)onSnap(d);}catch(e){}}
 function tick(){if(!R||R.done||over)return;bars();if(R.status==='play'&&R.clock[R.turn]-(Date.now()-R.snapAt)<=0)poll();}
-async function pvpFind(){if(R&&R.status==='wait'){await api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;$('#fd').textContent='🔎 Raqib qidirish';draw();return;}
+function startRoom(d){R={id:d.room,applied:0,started:false,names:d.names,clock:d.clock,turn:d.turn,status:d.status,snapAt:Date.now(),done:false,code:d.code,bot:d.bot};over=false;pollT=setInterval(poll,1000);tickT=setInterval(tick,250);onSnap(d);}
+function btnTxt(){const w=R&&R.status==='wait';$('#fd').textContent=w?'❌ Bekor qilish':'🔎 Raqib qidirish';$('#mk').textContent=w?'❌ Bekor qilish':'➕ Xona yaratish';}
+async function cancelWait(){await api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;btnTxt();$('#cbox').style.display='none';draw();}
+async function enter(body){if(R&&R.status==='wait'){await cancelWait();return;}
  if(R&&R.status==='play'&&!R.done){toast('O‘yin davom etmoqda');return;}
- if(!INIT){toast('Online o‘yin faqat Telegram ichida ishlaydi');return;}
- stopOnline();let d;try{d=await api('/api/pvp/find',{game:tab===1?'dr':'chess',tc:$('#tc').value});}catch(e){toast('Aloqa xatosi');return;}
- if(!d.ok){toast('Kirish tasdiqlanmadi — ilovani botdan oching');return;}
- R={id:d.room,applied:0,started:false,names:d.names,clock:d.clock,turn:d.turn,status:d.status,snapAt:Date.now(),done:false};over=false;
- $('#fd').textContent='❌ Bekor qilish';pollT=setInterval(poll,1000);tickT=setInterval(tick,250);onSnap(d);}
+ if(!INIT){toast('Ilovani botdagi «🎮 Ochish» tugmasi orqali oching');return;}
+ stopOnline();let d;try{d=await api('/api/pvp/find',body);}catch(e){toast('Aloqa xatosi');return;}
+ if(!d.ok){toast(d.error==='code'?'Kod topilmadi yoki o‘yin boshlangan':'Kirish tasdiqlanmadi');return;}
+ startRoom(d);btnTxt();}
+const pvpFind=()=>enter({game:tab===1?'dr':'chess',tc:$('#tc').value});
+const mkRoom=()=>enter({game:tab===1?'dr':'chess',tc:$('#tc').value,private:true});
+const joinRoom=c=>enter({code:String(c||$('#cd').value).trim().toUpperCase()});
+function share(){const link='https://t.me/'+R.bot+'?start=play_'+R.code,txt='♟ Keling, '+(tab===1?'shashka':'shaxmat')+' o‘ynaymiz! Kod: '+R.code;
+ const u='https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(txt);if(tg&&tg.openTelegramLink)tg.openTelegramLink(u);else window.open(u);}
 function stopOnline(){clearInterval(pollT);clearInterval(tickT);}
 $('#rs').onclick=async()=>{if(over)return;
- if(vs==='online'&&R&&R.status==='play'){try{onSnap(await api('/api/pvp/end',{room:R.id,result:'resign'}));}catch(e){}return;}
+ if(vs!=='bot'&&R&&R.status==='play'){try{onSnap(await api('/api/pvp/end',{room:R.id,result:'resign'}));}catch(e){}return;}
  if(vs==='bot'&&!over){over='🏳 Taslim bo‘ldingiz';if(plies>=10)reportBot('loss');draw();}};
 /* --- bot --- */
 function newBotGame(){stopOnline();R=null;mode=tab;vs='bot';me=$('#sd').value;lvl=+$('#lv').value;G=mode?dNew():cNew();sel=-1;last=[];over=false;busy=false;plies=0;reported=false;mySeq=[];gid=null;t0=Date.now();
@@ -262,11 +277,11 @@ function newBotGame(){stopOnline();R=null;mode=tab;vs='bot';me=$('#sd').value;lv
 function idleOnline(){mode=tab;G=mode?dNew():cNew();me='w';sel=-1;last=[];over=false;busy=false;draw();}
 function setVs(v){if(R&&R.status==='play'&&!R.done){toast('O‘yin davom etmoqda');return;}
  if(R&&R.status==='wait'){api('/api/pvp/cancel',{room:R.id}).catch(()=>{});}
- stopOnline();R=null;vs=v;$('#vb').classList.toggle('on',v==='bot');$('#vo').classList.toggle('on',v==='online');
- $('#cfgB').style.display=v==='bot'?'':'none';$('#cfgO').style.display=v==='online'?'':'none';$('#fd').textContent='🔎 Raqib qidirish';
+ stopOnline();R=null;vs=v;$('#vb').classList.toggle('on',v==='bot');$('#vo').classList.toggle('on',v==='online');$('#vf').classList.toggle('on',v==='friend');
+ $('#cfgB').style.display=v==='bot'?'':'none';$('#cfgO').style.display=v==='online'?'':'none';$('#cfgF').style.display=v==='friend'?'':'none';$('#cbox').style.display='none';btnTxt();
  if(v==='bot')newBotGame();else idleOnline();}
 /* --- TOP-5 --- */
-function lbRender(d){const L=$('#lb');if(!d||!d.ok){L.innerHTML='<h4>🏆 Haftalik TOP-5</h4>Reyting faqat Telegram ichida ishlaydi.';return;}
+function lbRender(d){const L=$('#lb');if(!d||!d.ok){L.innerHTML='<h4>🏆 Haftalik TOP-5</h4>Reytingni ko‘rish uchun ilovani botdagi «🎮 Ochish» tugmasi orqali oching.';return;}
  $('#myp').textContent='⭐ '+d.best;
  L.innerHTML='<h4>🏆 Haftalik TOP-5 · '+d.left+' qoldi</h4>'+(d.top.length?d.top.map((x,i)=>`<div class="it ${x.me?'me':''}" style="animation:up .4s ${i*.07}s both"><span>${['🥇','🥈','🥉','4️⃣','5️⃣'][i]} ${x.name.replace(/</g,'&lt;')}</span><span><b>${x.score}</b> &nbsp;<span class="pz">${PRIZE[i]}</span></span></div>`).join(''):'<div class="it">Hali hech kim ball yig‘magan — birinchi bo‘ling!</div>')
  +`<p class="note">Sizning ballingiz: <b>${d.best}</b>${d.rank?' · o‘rningiz: <b>'+d.rank+'</b>':''}</p>`
@@ -274,11 +289,11 @@ function lbRender(d){const L=$('#lb');if(!d||!d.ok){L.innerHTML='<h4>🏆 Haftal
 async function loadTop(){try{lbRender(await api('/api/top?d='+encodeURIComponent(INIT)));}catch(e){lbRender(null);}}
 /* --- tablar --- */
 function show(t){if(t<2&&R&&R.status==='play'&&!R.done&&t!==tab){toast('O‘yin davom etmoqda');return;}
- if(t<2&&R&&R.status==='wait'){api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;$('#fd').textContent='🔎 Raqib qidirish';}
+ if(t<2&&R&&R.status==='wait'){api('/api/pvp/cancel',{room:R.id}).catch(()=>{});stopOnline();R=null;btnTxt();}
  tab=t;[0,1,2,3].forEach(i=>$('#t'+i).classList.toggle('on',i===t));$('#game').style.display=t<2?'':'none';$('#top').style.display=t===2?'':'none';$('#tools').style.display=t===3?'':'none';
- if(t<2){fit();if(vs==='bot')newBotGame();else if(!R||R.done)idleOnline();}if(t===2)loadTop();}
-[0,1,2,3].forEach(i=>$('#t'+i).onclick=()=>show(i));$('#nw').onclick=newBotGame;$('#fd').onclick=pvpFind;$('#vb').onclick=()=>setVs('bot');$('#vo').onclick=()=>setVs('online');
-document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{if(tg)tg.sendData('tool:'+b.dataset.t);else toast('Bu tugma faqat Telegram ichida ishlaydi');});
-fit();show(0);loadTop();
+ if(t<2){fit(true);if(vs==='bot')newBotGame();else if(!R||R.done)idleOnline();}if(t===2)loadTop();}
+[0,1,2,3].forEach(i=>$('#t'+i).onclick=()=>show(i));$('#nw').onclick=newBotGame;$('#fd').onclick=pvpFind;$('#vb').onclick=()=>setVs('bot');$('#vo').onclick=()=>setVs('online');$('#vf').onclick=()=>setVs('friend');$('#mk').onclick=mkRoom;$('#jn').onclick=()=>joinRoom();
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=async()=>{if(!INIT){toast('Ilovani botdagi «🎮 Ochish» tugmasi orqali oching');return;}try{const d=await api('/api/tool',{tool:b.dataset.t});if(d.ok){tg.close();}else toast('Ochib bo‘lmadi');}catch(e){toast('Aloqa xatosi');}});
+fit(true);show(0);loadTop();const jc=new URLSearchParams(location.search).get('join');if(jc){setVs('friend');$('#cd').value=jc;setTimeout(()=>joinRoom(jc),300);}
 
 </script></body></html>
