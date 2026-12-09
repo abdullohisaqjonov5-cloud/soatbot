@@ -745,7 +745,8 @@
         "prayer_city": "qoqon",
         "wheel_streak": 1,
         "wheel_day": "2026-12-09",
-        "apk_xp": 2
+        "apk_xp": 2,
+        "apk_guard_active": true
     },
     "8705233622": {
         "balance": 0,
