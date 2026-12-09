@@ -5252,6 +5252,22 @@ def _dl_sync(target, mode, outdir):
     raise first_err
 
 
+class _DlLog:
+    """yt-dlp xabarlarini yig'adi (nega fayl yuklanmaganini bilish uchun)."""
+    def __init__(self):
+        self.msgs = []
+
+    def debug(self, m):
+        if "[download]" not in m or "skip" in m or "does not pass" in m or "larger" in m:
+            self.msgs.append(str(m))
+
+    info = debug
+    warning = debug
+
+    def error(self, m):
+        self.msgs.append(str(m))
+
+
 def _dl_one(target, mode, outdir, extra=None):
     import yt_dlp
     from yt_dlp.utils import match_filter_func
@@ -5262,7 +5278,7 @@ def _dl_one(target, mode, outdir, extra=None):
     opts = {
         "format": fmt, "outtmpl": os.path.join(outdir, "%(id)s.%(ext)s"), "quiet": True, "no_warnings": True,
         "noplaylist": True, "max_filesize": 49 * 1024 * 1024, "socket_timeout": 25, "retries": 2,
-        "match_filter": match_filter_func("duration < 1500"),
+        "match_filter": match_filter_func("duration <? 1500"), "logger": _DlLog(),
     }
     cf = _ytdlp_cookiefile()
     if cf:
@@ -5282,6 +5298,9 @@ def _dl_one(target, mode, outdir, extra=None):
         files = [f for f in glob.glob(os.path.join(outdir, "*")) if os.path.isfile(f) and not f.endswith((".part", ".ytdl"))]
         if files:
             path = max(files, key=os.path.getmtime)
+    if not path or not os.path.exists(path):
+        why = " | ".join(m for m in opts["logger"].msgs[-4:])[:350]
+        raise RuntimeError("fayl topilmadi" + (": " + why if why else ""))
     return path, info
 
 
@@ -6713,6 +6732,27 @@ async def wheel_menu(message: types.Message, state: FSMContext):
         parse_mode="HTML")
 
 
+WHEEL_RING = ["🎁", "⭐", "💡", "🔥", "🌟", "🙂", "💎"]
+_PRIZE_EMOJI = {None: "🙂", ("xp", 1): "⭐", ("xp", 2): "🌟", ("xp", 3): "🔥", ("tip", 0): "💡", ("plan", 1): "🎁"}
+
+
+async def wheel_animate(msg, win):
+    """G'ildirak emojilari aylanib, sekinlashib, yutuq emojisida to'xtaydi."""
+    n = len(WHEEL_RING)
+    target, start = WHEEL_RING.index(win), random.randrange(len(WHEEL_RING))
+    steps = ((target - start) % n) + n
+    for k in range(1, steps + 1):
+        pos = (start + k) % n
+        row = "  ".join(WHEEL_RING[(pos + d) % n] if d else f"【{WHEEL_RING[pos]}】" for d in (-2, -1, 0, 1, 2))
+        text = f"🎡 <b>G'ildirak aylanmoqda…</b>\n\n⠀⠀⠀⠀⠀⠀🔻\n⠀{row}\n⠀⠀⠀⠀⠀⠀🔺"
+        try:
+            await msg.edit_text(text, parse_mode="HTML")
+        except Exception:
+            pass
+        left = steps - k
+        await asyncio.sleep(0.55 if left > 4 else (0.7, 0.9, 1.1, 1.3)[4 - left] if left else 0.4)
+
+
 @dp.callback_query(F.data == "wheel_spin")
 async def wheel_spin(call: types.CallbackQuery):
     u = get_user_data(call.from_user.id)
@@ -6746,7 +6786,12 @@ async def wheel_spin(call: types.CallbackQuery):
     save_db(db)
     await call.answer()
     try:
-        await call.message.edit_text(f"🎡 <b>G'ildirak aylandi…</b>\n\n{text}{extra}\n\n🔥 Ketma-ket: <b>{u['wheel_streak']}</b> kun", parse_mode="HTML")
+        await wheel_animate(call.message, _PRIZE_EMOJI.get(prize, "🙂"))
+    except Exception as e:
+        print("G'ildirak animatsiyasi:", e)
+    burst = "🎉🎊🎉🎊🎉\n" if prize and prize[0] == "plan" else ""
+    try:
+        await call.message.edit_text(f"🎡 <b>G'ildirak to'xtadi!</b> {_PRIZE_EMOJI.get(prize, '🙂')}\n\n{burst}{text}{extra}\n\n🔥 Ketma-ket: <b>{u['wheel_streak']}</b> kun", parse_mode="HTML")
     except Exception:
         pass
 
