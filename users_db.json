@@ -1059,7 +1059,14 @@
         "biz_can_msg": false,
         "biz_base_bio": "",
         "antidelete_active": false,
-        "biz_first_name": ""
+        "biz_first_name": "",
+        "pray_log": {
+            "2026-12-10": [
+                "bomdod"
+            ]
+        },
+        "pray_streak": 1,
+        "pray_last_day": "2026-12-10"
     },
     "8628496455": {
         "balance": 0,
