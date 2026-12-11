@@ -980,7 +980,7 @@ def used_prayer_cities():
     cities = {DEFAULT_CITY}
     try:
         for u in list(db.values()):
-            if isinstance(u, dict) and (u.get("bio_type") in ("namoz", "taroveh") or u.get("prayer_notify", True)):
+            if isinstance(u, dict) and (u.get("bio_type") in ("namoz", "taroveh") or u.get("prayer_notify") is True):
                 cities.add(city_of(u))
     except Exception:
         pass
@@ -1029,19 +1029,12 @@ async def refresh_prayer_cache(cities=None):
 
 
 PN_KEYS = ("bomdod", "peshin", "asr", "shom", "xufton")
-PN_REPEAT = 3          # har bir odamga nechta xabar
-PN_GAP = 2.0           # xabarlar orasidagi soniya
 _pn_done = set()
 
 
-def _pn_texts(key, hhmm, city):
-    nm = PRAYER_NAMES[key]
-    return [
-        f"🕌 <b>{nm} namozi vaqti kirdi!</b>\n⏰ {hhmm} · 📍 {esc(city_name(city))}",
-        f"🤲 <b>{nm}</b> vaqti bo'ldi — namozni qazo qilmang!",
-        f"✅ Tahorat qilib, <b>{nm}</b> namoziga turing. Alloh qabul qilsin! 🌙\n\n"
-        "🎁 Namoz o'qib, joynamozda rasm yuborsangiz — haftalik <b>Premium</b> sovg'a!",
-    ]
+def _pn_text(key, hhmm, city):
+    return (f"🕌 <b>{PRAYER_NAMES[key]} namozi vaqti kirdi!</b>\n⏰ {hhmm} · 📍 {esc(city_name(city))}\n\n"
+            "🎁 Namoz o'qib, joynamozda rasm yuborsangiz — haftalik <b>Premium</b> sovg'a!")
 
 
 def _pn_kb(on=True, key=None, day=None):
@@ -1055,22 +1048,15 @@ def _pn_kb(on=True, key=None, day=None):
 
 
 async def _pn_send_user(uid, key, hhmm, city):
-    texts = _pn_texts(key, hhmm, city)
     day = datetime.now(TASHKENT_TZ).strftime("%Y%m%d")
-    for i in range(PN_REPEAT):
-        try:
-            await bot.send_message(uid, texts[i % len(texts)], parse_mode="HTML",
-                                   reply_markup=_pn_kb(True, key, day) if i == PN_REPEAT - 1 else None)
-        except TelegramForbiddenError:
-            get_user_data(uid)["prayer_notify"] = False   # bot bloklangan — boshqa yubormaymiz
-            return
-        except Exception as e:
-            fs = flood_seconds(e)
-            if fs:
-                await asyncio.sleep(min(fs, 30))
-            continue
-        if i < PN_REPEAT - 1:
-            await asyncio.sleep(PN_GAP)
+    try:
+        await bot.send_message(uid, _pn_text(key, hhmm, city), parse_mode="HTML", reply_markup=_pn_kb(True, key, day))
+    except TelegramForbiddenError:
+        get_user_data(uid)["prayer_notify"] = False   # bot bloklangan
+    except Exception as e:
+        fs = flood_seconds(e)
+        if fs:
+            await asyncio.sleep(min(fs, 30))
 
 
 async def _pn_send_group(uids, key, hhmm, city):
@@ -1087,7 +1073,7 @@ async def _pn_send_group(uids, key, hhmm, city):
 
 
 async def prayer_notify_loop():
-    """Har bir namoz vaqti kirganda (bomdod, peshin, asr, shom, xufton) har bir foydalanuvchiga 3 tadan xabar yuboradi."""
+    """Har bir namoz vaqti kirganda (bomdod, peshin, asr, shom, xufton) rozilik bergan foydalanuvchiga 1 tadan xabar yuboradi."""
     await asyncio.sleep(25)
     while True:
         try:
@@ -1095,7 +1081,7 @@ async def prayer_notify_loop():
             now_m = _minute_floor(now)
             by_city = {}
             for k, u in list(db.items()):
-                if not isinstance(u, dict) or u.get("banned") or u.get("prayer_notify", True) is False:
+                if not isinstance(u, dict) or u.get("banned") or u.get("prayer_notify") is not True:
                     continue
                 if not str(k).isdigit():
                     continue
@@ -1116,11 +1102,41 @@ async def prayer_notify_loop():
         await asyncio.sleep(15)
 
 
+PN_ASK_KB = InlineKeyboardMarkup(inline_keyboard=[[
+    InlineKeyboardButton(text="✅ Roziman", callback_data="pn_agree"),
+    InlineKeyboardButton(text="❌ Kerak emas", callback_data="pn_deny")]])
+
+
+async def pn_ask_consent(message: types.Message):
+    """Bir marta so'raydi: namoz vaqtlari haqida ogohlantirish."""
+    await message.answer(
+        "🕌 <b>Namoz vaqtlari eslatmasi</b>\n━━━━━━━━━━━━━━━\n"
+        "Har bir namoz vaqti kirganda sizga <b>bitta qisqa xabar</b> yuboramiz.\n\n"
+        "Rozilik bildirasizmi? 👇", reply_markup=PN_ASK_KB, parse_mode="HTML")
+
+
+@dp.callback_query(F.data.in_({"pn_agree", "pn_deny"}))
+async def pn_consent_cb(call: types.CallbackQuery):
+    u = get_user_data(call.from_user.id)
+    u["prayer_notify"] = call.data == "pn_agree"
+    u["prayer_asked"] = True
+    save_db(db)
+    await call.answer()
+    txt = ("✅ Rahmat! Endi namoz vaqtlari kirganda sizga xabar yuboramiz.\n"
+           "Xohlasangiz, istalgan xabar tagidan o'chirib qo'yishingiz mumkin 🔕"
+           if u["prayer_notify"] else "👌 Xo'p, namoz eslatmalari yuborilmaydi.")
+    try:
+        await call.message.edit_text(txt)
+    except Exception:
+        pass
+
+
 @dp.callback_query(F.data.in_({"pn_off", "pn_on"}))
 async def pn_toggle_cb(call: types.CallbackQuery):
     u = get_user_data(call.from_user.id)
     on = call.data == "pn_on"
     u["prayer_notify"] = on
+    u["prayer_asked"] = True
     save_db(db)
     await call.answer("🔔 Namoz eslatmasi yoqildi" if on else "🔕 Namoz eslatmasi o'chirildi", show_alert=False)
     try:
@@ -1860,7 +1876,7 @@ async def start_user_clock(user_id, client):
             u_data = get_user_data(user_id)
             if u_data.get("online_mode", False):
                 ensure_online_task(user_id)
-            
+
             if u_data.get("plan") != "Free" and u_data.get("plan_expire") != "Mavjud emas":
                 try:
                     exp_dt = datetime.strptime(u_data.get("plan_expire"), "%Y-%m-%d %H:%M:%S")
@@ -1893,7 +1909,7 @@ async def start_user_clock(user_id, client):
 
             me = await client.get_me()
             full_user = await client(functions.users.GetFullUserRequest(id=me))
-            
+
             about_text = ""
             if hasattr(full_user, "about"):
                 about_text = full_user.about or ""
@@ -1907,7 +1923,7 @@ async def start_user_clock(user_id, client):
                     pass
 
             first_name = clean_first_name(me.first_name)
-            
+
             if u_data.get("nick_clock", True):
                 new_last_name = apply_font(clock_time_text(user_id, u_data, now_dt), font_style)
             else:
@@ -1917,9 +1933,9 @@ async def start_user_clock(user_id, client):
                 clean_bio = about_text.split("|")[0].strip()
             else:
                 clean_bio = about_text
-            
+
             clean_bio = re.sub(r"(🕒|⏳|🎂|🎄|✨|🕌|🌙|Soat @tmclock_bot|Good|Tug'ilgan|Yangi|Vatan|Qurbon|8-mart).*$", "", clean_bio).strip()
-            
+
             extra_bio = build_bio_extra(u_data, now_dt, now)
             final_bio = build_final_bio(clean_bio, extra_bio, u_data.get("plan") == "Free")
 
@@ -7823,7 +7839,7 @@ async def add_promo_admin_cmd(message: types.Message):
             "uses": int(uses_str)
         }
         save_promos(promos_db)
-        
+
         copy_text = f"copromo {code_upper} {amount_str} {uses_str}"
         resp_msg = (
             f"✅ Promokod yaratildi: <b>{code_upper}</b> ({int(amount_str):,} so'm, {uses_str} ta limit)\n\n"
@@ -7850,11 +7866,11 @@ async def admin_add_balance_cmd(message: types.Message):
         if target_user_id_str.isdigit() and amount_str.isdigit():
             target_user_id = int(target_user_id_str)
             amount = int(amount_str)
-            
+
             u_data = get_user_data(target_user_id)
             u_data["balance"] += amount
             save_db(db)
-            
+
             await message.answer(
                 f"✅ Foydalanuvchi (<code>{target_user_id}</code>) balansiga <b>{amount:,} so'm</b> qo'shildi!\n"
                 f"Jami balans: <b>{u_data['balance']:,} so'm</b>",
@@ -7949,6 +7965,8 @@ async def start_cmd(message: types.Message, state: FSMContext):
         reply_markup=main_menu,
         parse_mode="HTML",
     )
+    if not get_user_data(user_id).get("prayer_asked"):
+        await pn_ask_consent(message)
 
 
 @dp.message(F.text == "⬅️ Bekor qilish")
@@ -7995,7 +8013,7 @@ async def pubg_uc_menu(message: types.Message, state: FSMContext):
 @dp.callback_query(F.data.startswith("buy_uc_"))
 async def process_uc_selection(call: types.CallbackQuery, state: FSMContext):
     uc_amount = call.data.replace("buy_uc_", "")
-    
+
     prices = {
         "60": 12500,
         "325": 58200,
@@ -8008,7 +8026,7 @@ async def process_uc_selection(call: types.CallbackQuery, state: FSMContext):
         "32400": 4620000,
         "40500": 6000000,
     }
-    
+
     price = prices.get(uc_amount, 0)
     user_id = call.from_user.id
     u_data = get_user_data(user_id)
@@ -8018,7 +8036,7 @@ async def process_uc_selection(call: types.CallbackQuery, state: FSMContext):
         return
 
     await state.update_data(uc_amount=uc_amount, uc_price=price)
-    
+
     saved_id = u_data.get("saved_pubg_id")
     if saved_id:
         kb = InlineKeyboardMarkup(
@@ -8075,7 +8093,7 @@ async def process_pubg_id(message: types.Message, state: FSMContext):
         return
 
     await state.update_data(pubg_id=pubg_id)
-    
+
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -8112,7 +8130,7 @@ async def finalize_pubg_order(message_obj, state: FSMContext, pubg_id: str, user
     data = await state.get_data()
     uc_amount = data.get("uc_amount")
     uc_price = data.get("uc_price")
-    
+
     user_id = user_obj.id
     u_data = get_user_data(user_id)
 
@@ -8120,7 +8138,7 @@ async def finalize_pubg_order(message_obj, state: FSMContext, pubg_id: str, user
         u_data["balance"] -= uc_price
         save_db(db)
         await state.clear()
-        
+
         await message_obj.answer(
             f"✅ <b>Buyurtmangiz qabul qilindi!</b>\n\n"
             f"🎮 Miqdor: <b>{uc_amount} UC</b>\n"
@@ -8130,7 +8148,7 @@ async def finalize_pubg_order(message_obj, state: FSMContext, pubg_id: str, user
             reply_markup=main_menu,
             parse_mode="HTML"
         )
-        
+
         admin_kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
@@ -8141,7 +8159,7 @@ async def finalize_pubg_order(message_obj, state: FSMContext, pubg_id: str, user
                 ]
             ]
         )
-        
+
         extra_note = "\n📌 (Saqlangan ID orqali buyurtma berildi)" if ask_update else ""
         try:
             await bot.send_message(
@@ -8350,7 +8368,7 @@ async def referral_menu(message: types.Message):
     bot_info = await bot.get_me()
     ref_link = f"https://t.me/{bot_info.username}?start={user_id}"
     installed_count = u_data.get("clock_installed_referrals", 0)
-    
+
     share_text = f"🤖 Eng zo'r profil soat boti!\n\n🔗 Mening havolam orqali kiring va soat o'rnating: {ref_link}"
     share_url = f"https://t.me/share/url?url={ref_link}&text={share_text}"
 
@@ -8364,7 +8382,7 @@ async def referral_menu(message: types.Message):
         f"🔗 Sizning havolangiz:\n<code>{ref_link}</code>\n\n"
         f"🔻 👤 <b>Do'stlarga yuborish</b> tugmasini bosing — chat tanlaysiz va tayyor post o'zi yuboriladi."
     )
-    
+
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -8393,19 +8411,19 @@ async def process_promo_code(message: types.Message, state: FSMContext):
         await state.clear()
         await message.answer("❌ Amal bekor qilindi.", reply_markup=main_menu)
         return
-    
+
     code = message.text.strip().upper()
     user_id = message.from_user.id
     u_data = get_user_data(user_id)
-    
+
     if "used_promos" not in u_data:
         u_data["used_promos"] = []
-        
+
     if code in u_data["used_promos"]:
         await message.answer("❌ Siz bu promokoddan allaqachon foylangansiz!", reply_markup=main_menu)
         await state.clear()
         return
-        
+
     if code in promos_db:
         promo_info = promos_db[code]
         if promo_info["uses"] > 0:
@@ -8420,7 +8438,7 @@ async def process_promo_code(message: types.Message, state: FSMContext):
             await message.answer("❌ Bu promokodning ishlatish limiti tugagan!", reply_markup=main_menu)
     else:
         await message.answer("❌ Bunday promokod mavjud emas yoki xato kiritildi!", reply_markup=main_menu)
-    
+
     await state.clear()
 
 
@@ -9030,7 +9048,7 @@ async def set_bio_menu_cb(call: types.CallbackQuery):
     u_data = get_user_data(call.from_user.id)
     bio_active = u_data.get("bio_clock", False)
     status_text = "Yoniq 🟢" if bio_active else "O'chiq 🔴"
-    
+
     b_type = u_data.get("bio_type", "oddiy")
     type_names = {
         "oddiy": "Oddiy bio soat",
@@ -9048,7 +9066,7 @@ async def set_bio_menu_cb(call: types.CallbackQuery):
         bio_type_text = f"Namoz vaqtlari ({city_name(city_of(u_data))})"
     elif b_type == "taroveh":
         bio_type_text = f"Taroveh namozi ({city_name(city_of(u_data))})"
-    
+
     toggle_text = "Bioni o'chirish" if bio_active else "Bioni yoqish"
     toggle_cb = "toggle_bio_off" if bio_active else "toggle_bio_on"
 
@@ -9071,7 +9089,7 @@ async def set_bio_menu_cb(call: types.CallbackQuery):
             ],
         ]
     )
-    
+
     if b_type in ("namoz", "taroveh"):
         kb.inline_keyboard.insert(2, [InlineKeyboardButton(text="🏙 Shaharni o'zgartirish", callback_data="namoz_city_menu")])
 
@@ -9134,7 +9152,7 @@ async def choose_bio_type_menu_cb(call: types.CallbackQuery):
             [InlineKeyboardButton(text="🔙 Orqaga", callback_data="set_bio_menu")],
         ]
     )
-    
+
     desc_text = (
         "🎨 <b>Bio tipini tanlang:</b>\n\n"
         "🕒 Oddiy - Standart vaqt\n"
@@ -9161,7 +9179,7 @@ async def set_btype_callback(call: types.CallbackQuery, state: FSMContext):
     u_data["bio_type"] = btype
     save_db(db)
     asyncio.create_task(apply_business_clock_now(call.from_user.id))
-    
+
     if btype == "tugilgan_kun":
         await state.set_state(ClockSetup.waiting_for_birthday)
         await call.message.answer(
@@ -9251,7 +9269,7 @@ async def process_birthday_input(message: types.Message, state: FSMContext):
         await state.clear()
         await message.answer("❌ Amal bekor qilindi.", reply_markup=main_menu)
         return
-    
+
     text = message.text.strip()
     if not re.match(r"^\d{2}-\d{2}$", text):
         await message.answer("❌ Noto'g'ri format! OY-KUN ko'rinishida kiriting (masalan: 12-25):", reply_markup=cancel_keyboard)
@@ -9268,7 +9286,7 @@ async def process_birthday_input(message: types.Message, state: FSMContext):
 async def back_settings_cb(call: types.CallbackQuery):
     u_data = get_user_data(call.from_user.id)
     online_status = online_status_text(u_data)
-    
+
     kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -9343,7 +9361,7 @@ async def choose_font_menu_cb(call: types.CallbackQuery):
             ],
         ]
     )
-    
+
     text = (
         "✏️ <b>Font tanlash</b>\n\n"
         "Crazify Fonti barcha fontlarining aralashmasi bo'lib, har safar turli fontda soat ko'rsatadi ✨\n\n"
@@ -9782,7 +9800,7 @@ async def do_sign_in(message, state, user_id, code):
         u_data["clock_active"] = True
         active_biz_clocks.pop(user_id, None)
         u_data["biz_active"] = False
-        
+
         if not u_data.get("clock_bonus_given", False):
             u_data["clock_bonus_given"] = True
             ref_id = u_data.get("referred_by")
@@ -9804,7 +9822,7 @@ async def do_sign_in(message, state, user_id, code):
         asyncio.create_task(start_user_clock(user_id, client))
         await message.answer("✅ Muvaffaqiyatli ulandi va soat ishga tushdi! 🕒", reply_markup=main_menu)
         await state.clear()
-        
+
     except SessionPasswordNeededError:
         await state.set_state(ClockSetup.waiting_for_password)
         await message.answer(
@@ -9954,7 +9972,7 @@ async def process_password(message: types.Message, state: FSMContext):
         u_data["clock_active"] = True
         active_biz_clocks.pop(user_id, None)
         u_data["biz_active"] = False
-        
+
         if not u_data.get("clock_bonus_given", False):
             u_data["clock_bonus_given"] = True
             ref_id = u_data.get("referred_by")
